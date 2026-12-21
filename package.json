@@ -19,7 +19,6 @@
   },
   "license": "MIT",
   "author": "MailFetch <support@mailfetch.dev>",
-  "private": true,
   "engines": {
     "node": ">=22"
   },
