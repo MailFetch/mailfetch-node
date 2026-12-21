@@ -1,0 +1,52 @@
+{
+  "name": "mailfetch",
+  "version": "0.1.0",
+  "description": "Official Node.js SDK for MailFetch, the email testing API",
+  "keywords": [
+    "email",
+    "testing",
+    "e2e",
+    "playwright",
+    "otp",
+    "webhook",
+    "mailfetch"
+  ],
+  "homepage": "https://mailfetch.dev",
+  "bugs": "https://github.com/MailFetch/mailfetch-node/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MailFetch/mailfetch-node.git"
+  },
+  "license": "MIT",
+  "author": "MailFetch <support@mailfetch.dev>",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "lint": "biome check --error-on-warnings .",
+    "format": "biome check --write .",
+    "types": "tsc -p tsconfig.test.json",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/*.test.ts\"",
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
+    "check": "npm run lint && npm run types && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
+  }
+}

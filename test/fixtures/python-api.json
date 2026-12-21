@@ -1,0 +1,197 @@
+{
+  "source": "mailfetch 0.1.0 (PyPI), AsyncMailFetch",
+  "methods": {
+    "client": {
+      "close": {
+        "positional": [],
+        "keyword": []
+      },
+      "me": {
+        "positional": [],
+        "keyword": []
+      },
+      "domains": {
+        "positional": [],
+        "keyword": []
+      },
+      "new_address": {
+        "positional": [
+          "tag"
+        ],
+        "keyword": [
+          "domain"
+        ]
+      },
+      "stream": {
+        "positional": [],
+        "keyword": [
+          "to",
+          "tag",
+          "timeout"
+        ]
+      },
+      "wait": {
+        "positional": [
+          "to"
+        ],
+        "keyword": [
+          "after",
+          "since",
+          "timeout",
+          "from_",
+          "subject"
+        ]
+      }
+    },
+    "messages": {
+      "list": {
+        "positional": [],
+        "keyword": [
+          "to",
+          "tag",
+          "domain",
+          "from_",
+          "subject",
+          "since",
+          "limit"
+        ]
+      },
+      "get": {
+        "positional": [
+          "message_id"
+        ],
+        "keyword": [
+          "headers"
+        ]
+      },
+      "raw": {
+        "positional": [
+          "message_id"
+        ],
+        "keyword": []
+      },
+      "attachment": {
+        "positional": [
+          "message_id",
+          "attachment_id"
+        ],
+        "keyword": []
+      },
+      "delete": {
+        "positional": [
+          "message_id"
+        ],
+        "keyword": []
+      },
+      "delete_all": {
+        "positional": [
+          "to"
+        ],
+        "keyword": []
+      }
+    },
+    "addresses": {
+      "claim": {
+        "positional": [
+          "local",
+          "domain"
+        ],
+        "keyword": []
+      },
+      "release": {
+        "positional": [
+          "address"
+        ],
+        "keyword": []
+      },
+      "list": {
+        "positional": [],
+        "keyword": []
+      }
+    },
+    "webhooks": {
+      "create": {
+        "positional": [
+          "url"
+        ],
+        "keyword": [
+          "filter_to"
+        ]
+      },
+      "delete": {
+        "positional": [
+          "webhook_id"
+        ],
+        "keyword": []
+      },
+      "enable": {
+        "positional": [
+          "webhook_id"
+        ],
+        "keyword": []
+      },
+      "test": {
+        "positional": [
+          "webhook_id"
+        ],
+        "keyword": []
+      },
+      "deliveries": {
+        "positional": [
+          "webhook_id"
+        ],
+        "keyword": [
+          "limit"
+        ]
+      },
+      "retry": {
+        "positional": [
+          "webhook_id",
+          "delivery_id"
+        ],
+        "keyword": []
+      },
+      "list": {
+        "positional": [],
+        "keyword": []
+      }
+    },
+    "stream": {
+      "close": {
+        "positional": [],
+        "keyword": []
+      }
+    }
+  },
+  "exports": [
+    "APIError",
+    "Address",
+    "AsyncMailFetch",
+    "Attachment",
+    "AuthenticationError",
+    "Code",
+    "ConflictError",
+    "Delivery",
+    "LimitReachedError",
+    "Link",
+    "MailFetch",
+    "MailFetchConnectionError",
+    "MailFetchError",
+    "Me",
+    "Message",
+    "NotFoundError",
+    "PermissionDeniedError",
+    "RateLimitError",
+    "Sender",
+    "Usage",
+    "ValidationError",
+    "WaitTimeout",
+    "Webhook",
+    "WebhookCreated",
+    "WebhookEvent",
+    "WebhookSignatureError",
+    "__version__",
+    "parse_webhook",
+    "verify_webhook"
+  ]
+}
