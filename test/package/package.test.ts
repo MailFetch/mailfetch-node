@@ -1,7 +1,7 @@
 /** The packed package, installed by npm into an empty project. Needs `npm run build` first. */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -44,7 +44,8 @@ test("the package has only the files it needs", () => {
     files.filter((name) => !allowed.test(name)),
     [],
   );
-  for (const name of ["LICENSE", "dist/index.js", "dist/index.d.ts"]) assert.ok(files.includes(name), name);
+  for (const name of ["LICENSE", "README.md", "CHANGELOG.md", "dist/index.js", "dist/index.d.ts"])
+    assert.ok(files.includes(name), name);
 });
 
 // instanceof with an error we make and with one that the package throws.
@@ -119,6 +120,53 @@ for (const [resolution, module, names] of [
     assert.equal(await run(compiler, ...options, ...names.map((name) => file(name, TYPED))), "");
   });
 }
+
+// What the examples of the README take from the reader's project.
+const README_STUBS = `
+declare function signUp(to: string): Promise<void>;
+declare function sendDigests(): Promise<void>;
+declare function requestPasswordReset(to: string): Promise<void>;
+declare function afterAll(run: () => Promise<void>): void;
+declare function test(name: string, run: () => Promise<void>, timeout: number): void;
+declare function expect(value: unknown): { toMatch(pattern: RegExp): void };
+declare module "@playwright/test" {
+  type Page = { goto(url: string): Promise<void>; fill(at: string, text: string): Promise<void>; click(at: string): Promise<void> };
+  export const test: {
+    (name: string, run: (fixtures: { page: Page }) => Promise<void>): void;
+    afterAll(run: () => Promise<void>): void;
+    setTimeout(ms: number): void;
+  };
+  export function expect(value: unknown): { not: { toBeNull(): void } };
+}
+declare module "express" {
+  type Request = { body: any; headers: import("node:http").IncomingHttpHeaders };
+  type Run = (request: Request, response: { sendStatus(status: number): void }) => void;
+  const express: { (): { post(path: string, raw: object, run: Run): void }; raw(options: { type: string }): object };
+  export default express;
+}
+`;
+
+test("the examples of the README have the right types", async () => {
+  const readme = readFileSync("README.md", "utf8");
+  const names = [...readme.matchAll(/```ts\n(.*?)```/gs)].map(([, code = ""], index) => {
+    const given = [
+      code.includes('from "mailfetch"') ? "" : 'declare const mf: import("mailfetch").MailFetch;',
+      code.includes("const to =") ? "" : "declare const to: string;",
+      "export {};",
+    ];
+    return file(`readme${index + 1}.mts`, `${given.join("\n")}\n${code}`);
+  });
+  assert.ok(names.length >= 9, `${names.length} examples`);
+  const options = ["--noEmit", "--strict", "--target", "es2022", "--lib", "es2022,esnext.disposable"];
+  options.push("--module", "node16", "--types", "node", "--typeRoots", resolve("node_modules/@types"));
+  const compiler = resolve("node_modules/typescript/bin/tsc");
+  assert.equal(await run(compiler, ...options, file("stubs.d.ts", README_STUBS), ...names), "");
+});
+
+test("the README uses only the example account", () => {
+  const addresses = readFileSync("README.md", "utf8").match(/[\w.+-]+@[\w-]+\.[\w.-]+\w/g) ?? [];
+  for (const address of addresses) assert.match(address, /^((.+\.)?kd34@pluh\.app|support@mailfetch\.dev)$/);
+});
 
 test("await using closes the stream when the code after it throws", async () => {
   const name = file(

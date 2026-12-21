@@ -62,9 +62,9 @@ export interface WaitOptions {
   since?: Date | undefined;
   /** Milliseconds in total, also more than 60 000. Default: 30 000. */
   timeout?: number | undefined;
-  /** Only emails from this sender. */
+  /** Only emails with this text in the address or name of the sender; the case of letters does not matter. */
   from?: string | undefined;
-  /** Only emails with this subject. */
+  /** Only emails with this text in the subject; the case of letters does not matter. */
   subject?: string | undefined;
   /** Ends the wait at once: the promise rejects with the reason of the signal. */
   signal?: AbortSignal | undefined;
