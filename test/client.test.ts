@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import { inspect } from "node:util";
-import { send, sleep } from "../src/http.ts";
+import { Pool, sleep } from "../src/http.ts";
 import * as sdk from "../src/index.ts";
 import { FakeApi, pause } from "./fake-api.ts";
-import { errorJson, itemJson, meJson, runProgram, setup, TEST_KEY } from "./helpers.ts";
+import { errorJson, itemJson, meJson, runProgram, sendTo, setup, TEST_KEY } from "./helpers.ts";
 
 const DOMAINS = { json: { domains: ["pluh.app"] } };
 const CLOSED = { name: "MailFetchError", message: "the client is closed" };
@@ -70,7 +70,7 @@ test("retried after a 503 and a cut", async (t) => {
   assert.deepEqual(sleeps, [500, 1000]);
 });
 
-test("three cuts are an error, and fetch adds no attempts of its own", async (t) => {
+test("three cuts are an error, and node:http adds no attempts of its own", async (t) => {
   const { api, mf } = await setup(t);
   api.answer({ cut: true }, { cut: true }, { cut: true });
   await connectionFails(mf.domains(), /^GET \/v1\/domains: /);
@@ -120,14 +120,14 @@ test("the read timeout is silence, not the total", async (t) => {
   const { signal } = new AbortController();
   const request = { method: "GET", path: "/v1/domains" } as const;
   api.answer({ slow: ["a", "b", "c", "d"] }); // 240 ms in total, 60 ms between chunks
-  const response = await send(api.url, TEST_KEY, request, 150, signal);
+  const response = await sendTo(api.url, request, 150, signal);
   assert.equal(Buffer.from(response.body).toString(), "abcd");
   api.answer({ delay: 100, stall: 100, body: "late" }); // 200 ms before the first byte of the body
-  assert.equal((await send(api.url, TEST_KEY, request, 150, signal)).status, 200);
+  assert.equal((await sendTo(api.url, request, 150, signal)).status, 200);
   api.answer({ stall: 400, body: "too late" });
-  await connectionFails(send(api.url, TEST_KEY, request, 100, signal), /no answer for 0.1 seconds/);
+  await connectionFails(sendTo(api.url, request, 100, signal), /no answer for 0.1 seconds/);
   api.answer({ delay: 400, ...DOMAINS });
-  await connectionFails(send(api.url, TEST_KEY, request, 50, signal), /no answer for 0.05 seconds/);
+  await connectionFails(sendTo(api.url, request, 50, signal), /no answer for 0.05 seconds/);
 });
 
 test("close() ends a running request at once", async (t) => {
@@ -201,13 +201,13 @@ test("no listener stays on a signal, whatever happens", async (t) => {
   const request = { method: "GET", path: "/v1/domains" } as const;
   const listeners = () => getEventListeners(signal, "abort").length;
   api.answer(DOMAINS, { cut: true }, { delay: 200 });
-  await send(api.url, TEST_KEY, request, 1000, signal);
+  await sendTo(api.url, request, 1000, signal);
   assert.equal(listeners(), 0);
-  await connectionFails(send(api.url, TEST_KEY, request, 1000, signal), /GET/);
+  await connectionFails(sendTo(api.url, request, 1000, signal), /GET/);
   assert.equal(listeners(), 0);
   await sleep(1, signal);
   assert.equal(listeners(), 0);
-  const running = [send(api.url, TEST_KEY, request, 1000, signal), sleep(60_000, signal)];
+  const running = [sendTo(api.url, request, 1000, signal), sleep(60_000, signal)];
   assert.equal(listeners(), 2);
   stop.abort(new Error("stop"));
   for (const promise of running) await assert.rejects(promise, /stop/);
@@ -262,7 +262,7 @@ test("fake timers of the test do not stop our own", async (t) => {
   assert.deepEqual(await mf.domains(), ["pluh.app"]); // sleeps 500 ms for real
   api.answer({ delay: 100_000 });
   await connectionFails(
-    send(api.url, TEST_KEY, { method: "GET", path: "/v1/me" }, 50, new AbortController().signal),
+    sendTo(api.url, { method: "GET", path: "/v1/me" }, 50, new AbortController().signal),
     /no answer/,
   );
 });
@@ -292,13 +292,41 @@ test("close() marks the promise of a list that nobody awaits", async (t) => {
     setTimeout(() => mf.close(), 50);`);
 });
 
-test("a retry and a wait have a connection of their own, a first attempt uses the pool of fetch", async (t) => {
+test("short requests share a connection; a wait and a retry after a cut open a new one", async (t) => {
   const { api, mf } = await setup(t);
-  api.answer({ status: 503 }, DOMAINS, { status: 401, json: errorJson("unauthorized") });
-  await mf.domains();
+  const limited = { status: 429, json: errorJson("rate_limited", true, 0) };
+  api.answer(DOMAINS, limited, DOMAINS, { cut: true }, DOMAINS);
+  for (let i = 0; i < 3; i++) await mf.domains(); // the second is retried after a 429, the third after a cut
+  api.answer({ status: 401, json: errorJson("unauthorized") });
   await assert.rejects(mf.wait("a.kd34@pluh.app"), sdk.AuthenticationError);
-  const connections = api.requests.map((request) => request.headers.connection);
-  assert.deepEqual(connections, ["keep-alive", "close", "close"]);
+  const used = api.requests.map((request) => request.headers.connection);
+  assert.deepEqual(used, ["keep-alive", "keep-alive", "keep-alive", "keep-alive", "close", "close"]);
+  const ports = api.requests.map((request) => request.port);
+  assert.equal(new Set(ports.slice(0, 4)).size, 1);
+  assert.equal(new Set(ports).size, 3);
+});
+
+test("a kept connection that died without a sign: the retry gets through", async (t) => {
+  const { api } = await setup(t);
+  const pool = new Pool();
+  t.after(() => pool.destroy());
+  const { signal } = new AbortController();
+  const request = { method: "GET", path: "/v1/domains" } as const;
+  api.answer(DOMAINS, { delay: 60_000 }, DOMAINS);
+  await sendTo(api.url, request, 1000, signal, pool);
+  await connectionFails(sendTo(api.url, request, 200, signal, pool), /no answer for 0.2 seconds/);
+  assert.equal(api.requests[1]?.port, api.requests[0]?.port);
+  assert.equal((await sendTo(api.url, request, 1000, signal, null)).status, 200);
+});
+
+test("close() closes the kept connections", async (t) => {
+  const { api, mf } = await setup(t);
+  api.answer(DOMAINS);
+  await mf.domains();
+  assert.equal(await api.connections(), 1);
+  await mf.close();
+  await pause(50);
+  assert.equal(await api.connections(), 0);
 });
 
 test("the client can be disposed of", async (t) => {

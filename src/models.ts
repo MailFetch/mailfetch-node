@@ -72,6 +72,62 @@ export interface Message {
   readonly headers: Readonly<Record<string, readonly string[]>> | null;
 }
 
+/** A claimed address. */
+export interface Address {
+  readonly id: string;
+  readonly address: string;
+  readonly local: string;
+  readonly domain: string;
+  readonly createdAt: Date;
+}
+
+export interface Webhook {
+  readonly id: string;
+  readonly url: string;
+  /** An exact address (with @) or an exact tag; null: every message. */
+  readonly filterTo: string | null;
+  /** false after MailFetch disabled it because deliveries kept failing; see `webhooks.enable()`. */
+  readonly active: boolean;
+  readonly consecutiveFailures: number;
+  readonly failingSince: Date | null;
+  readonly createdAt: Date;
+}
+
+/** The answer of `webhooks.create()`: the only time the signing secret is shown. Store it now. */
+export interface WebhookCreated extends Webhook {
+  /**
+   * Signing secret (`whsec_…`) for `verifyWebhook`. Not enumerable: console.log and JSON.stringify do not show it, and a
+   * spread copy does not have it. Read it as `created.secret`.
+   */
+  readonly secret: string;
+}
+
+/** One event for a webhook, with the result of its latest attempt. */
+export interface Delivery {
+  readonly id: string;
+  readonly webhookId: string;
+  readonly event: string;
+  readonly test: boolean;
+  readonly messageId: string | null;
+  /** pending, delivered or failed */
+  readonly status: string;
+  readonly attempt: number;
+  readonly statusCode: number | null;
+  readonly error: string | null;
+  readonly nextAttemptAt: Date | null;
+  readonly deliveredAt: Date | null;
+  readonly createdAt: Date;
+}
+
+/** A verified webhook request body, from `parseWebhook()`. */
+export interface WebhookEvent {
+  readonly event: string;
+  readonly createdAt: Date;
+  /** true for an event sent by `webhooks.test()`; then `data` is a sample message. */
+  readonly test: boolean;
+  readonly data: Message;
+}
+
 /** One page of a list. */
 export interface Page<T> {
   readonly items: T[];
@@ -172,6 +228,78 @@ export function messageFromJson(data: Json): Message {
 
 export function messagePageFromJson(data: Json): Page<Message> {
   return { items: listOf(data, "messages", messageFromJson), cursor: need(data, "next_cursor") };
+}
+
+export function addressFromJson(data: Json): Address {
+  return {
+    id: need(data, "id"),
+    address: need(data, "address"),
+    local: need(data, "local"),
+    domain: need(data, "domain"),
+    createdAt: parseTime(need(data, "created_at")),
+  };
+}
+
+export function addressesFromJson(data: Json): Address[] {
+  return listOf(data, "addresses", addressFromJson);
+}
+
+function optionalTime(value: string | null): Date | null {
+  return value === null ? null : parseTime(value);
+}
+
+export function webhookFromJson(data: Json): Webhook {
+  return {
+    id: need(data, "id"),
+    url: need(data, "url"),
+    filterTo: need(data, "filter_to"),
+    active: need(data, "active"),
+    consecutiveFailures: need(data, "consecutive_failures"),
+    failingSince: optionalTime(need(data, "failing_since")),
+    createdAt: parseTime(need(data, "created_at")),
+  };
+}
+
+export function webhookCreatedFromJson(data: Json): WebhookCreated {
+  const webhook = webhookFromJson(data);
+  Object.defineProperty(webhook, "secret", { value: need(data, "secret"), enumerable: false });
+  return webhook as WebhookCreated;
+}
+
+export function webhooksFromJson(data: Json): Webhook[] {
+  return listOf(data, "webhooks", webhookFromJson);
+}
+
+export function deliveryFromJson(data: Json): Delivery {
+  return {
+    id: need(data, "id"),
+    webhookId: need(data, "webhook_id"),
+    event: need(data, "event"),
+    test: need(data, "test"),
+    messageId: need(data, "message_id"),
+    status: need(data, "status"),
+    attempt: need(data, "attempt"),
+    statusCode: need(data, "status_code"),
+    error: need(data, "error"),
+    nextAttemptAt: optionalTime(need(data, "next_attempt_at")),
+    deliveredAt: optionalTime(need(data, "delivered_at")),
+    createdAt: parseTime(need(data, "created_at")),
+  };
+}
+
+export function deliveryPageFromJson(data: Json): Page<Delivery> {
+  return { items: listOf(data, "deliveries", deliveryFromJson), cursor: need(data, "next_cursor") };
+}
+
+export function webhookEventFromJson(data: Json): WebhookEvent {
+  const test = data.test ?? false;
+  if (typeof test !== "boolean") throw new TypeError("test is not a boolean");
+  return {
+    event: need(data, "event"),
+    createdAt: parseTime(need(data, "created_at")),
+    test,
+    data: messageFromJson(need(data, "data")),
+  };
 }
 
 /** Decode a successful JSON body with `build`; anything unexpected becomes a MailFetchError. */

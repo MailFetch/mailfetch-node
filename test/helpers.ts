@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import type { TestContext } from "node:test";
+import type { ApiRequest, ApiResponse } from "../src/core.ts";
+import { type Pool, send } from "../src/http.ts";
 import { MailFetch } from "../src/index.ts";
 import { FakeApi } from "./fake-api.ts";
 
@@ -9,6 +11,17 @@ export const TEST_KEY = "mf_live_TESTKEY0123456789abcdef";
 for (const name of ["MAILFETCH_KEY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {
   delete process.env[name];
   delete process.env[name.toLowerCase()];
+}
+
+/** Send once with the test key; by default over a new connection. */
+export function sendTo(
+  baseUrl: string,
+  request: ApiRequest,
+  readTimeout: number,
+  signal: AbortSignal,
+  pool: Pool | null = null,
+): Promise<ApiResponse> {
+  return send({ baseUrl, apiKey: TEST_KEY }, pool, request, readTimeout, signal);
 }
 
 /** A fake API and a client for it; `sleeps` records the retry sleeps, which take no time. */
@@ -74,6 +87,47 @@ export function messageJson(changes: object = {}): Record<string, unknown> {
 export function itemJson(changes: object = {}): Record<string, unknown> {
   const { text: _text, html: _html, ...item } = messageJson(changes);
   return item;
+}
+
+export function addressJson(): object {
+  return {
+    id: "adr_1",
+    address: "john@pluh.app",
+    local: "john",
+    domain: "pluh.app",
+    created_at: "2026-11-28T10:15:00Z",
+  };
+}
+
+export function webhookJson(changes: object = {}): object {
+  return {
+    id: "whk_1",
+    url: "https://example.com/mailfetch-hook",
+    filter_to: "signup",
+    active: true,
+    consecutive_failures: 0,
+    failing_since: null,
+    created_at: "2026-11-28T10:15:00Z",
+    ...changes,
+  };
+}
+
+export function deliveryJson(changes: object = {}): object {
+  return {
+    id: "dlv_1",
+    webhook_id: "whk_1",
+    event: "message.received",
+    test: true,
+    message_id: null,
+    status: "pending",
+    attempt: 0,
+    status_code: null,
+    error: null,
+    next_attempt_at: "2026-11-28T10:16:00Z",
+    delivered_at: null,
+    created_at: "2026-11-28T10:15:00Z",
+    ...changes,
+  };
 }
 
 /** The output of a program in its own process; it must end within 15 s. */

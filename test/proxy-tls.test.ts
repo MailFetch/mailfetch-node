@@ -3,7 +3,7 @@
  * only, with openssl. The client runs in its own process, which trusts them.
  */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import https from "node:https";
 import net, { type AddressInfo } from "node:net";
@@ -17,7 +17,7 @@ import { runProgram } from "./helpers.ts";
 const folder = mkdtempSync(join(tmpdir(), "mailfetch-tls-"));
 const [keyFile, certFile] = [join(folder, "key.pem"), join(folder, "cert.pem")];
 const proxy = new FakeApi();
-const seen: { host?: string; sni?: string | false | null; length?: string; body: string }[] = [];
+const seen: Record<"host" | "sni" | "alpn" | "length" | "body", unknown>[] = [];
 let api: https.Server | undefined;
 let tlsProxy: tls.Server | undefined;
 
@@ -27,7 +27,16 @@ const portOf = (server: net.Server | undefined) => {
 };
 const listen = (server: net.Server) => new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 
+/** The reason to skip, or false. Only a missing openssl skips these tests: one that fails is an error. */
+function missingOpenssl(): string | false {
+  const { error } = spawnSync("openssl", ["version"]);
+  if (!error) return false;
+  return `openssl cannot be started (${(error as NodeJS.ErrnoException).code}): the TLS proxy tests did NOT run`;
+}
+const skip = missingOpenssl();
+
 before(async () => {
+  if (skip) return;
   const subject = ["-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,DNS:api.test"];
   const kind = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"];
   execFileSync("openssl", [...kind, "-keyout", keyFile, "-out", certFile, ...subject], { stdio: "ignore" });
@@ -77,20 +86,21 @@ function run(baseUrl: string, proxyUrl: string): Promise<string> {
     import { send } from "./src/http.ts";
     import { MailFetch } from "./src/index.ts";
     const mf = new MailFetch({ apiKey: "k", baseUrl: "${baseUrl}" });
+    const account = { baseUrl: "${baseUrl}", apiKey: "k" };
     mf._sleep = async () => {};
     const { signal } = new AbortController();
     const post = { method: "POST", path: "/v1/addresses", body: '{"local":"a"}' };
     try {
       console.log(JSON.stringify(await mf.domains()));
-      console.log((await send("${baseUrl}", "k", { method: "GET", path: "/v1/wait" }, 1000, signal)).status);
-      console.log((await send("${baseUrl}", "k", post, 1000, signal)).status);
+      console.log((await send(account, null, { method: "GET", path: "/v1/wait" }, 1000, signal)).status);
+      console.log((await send(account, null, post, 1000, signal)).status);
     } catch (error) {
       console.log(error.name, error.message);
     }`;
   return runProgram(code, { ...process.env, HTTPS_PROXY: proxyUrl, NODE_EXTRA_CA_CERTS: certFile });
 }
 
-test("an https API through an http proxy and through an https proxy", async () => {
+test("an https API through an http proxy and through an https proxy", { skip }, async () => {
   for (const url of [proxy.url, `https://localhost:${portOf(tlsProxy)}`]) {
     seen.length = 0;
     const tunnels = proxy.requests.length;
@@ -105,7 +115,7 @@ test("an https API through an http proxy and through an https proxy", async () =
   }
 });
 
-test("a certificate for another name is refused", async () => {
+test("a certificate for another name is refused", { skip }, async () => {
   seen.length = 0;
   assert.match(
     await run("https://other.test", proxy.url),

@@ -5,6 +5,7 @@ import type { Duplex } from "node:stream";
 
 export interface Recorded {
   method: string;
+  port: number; // of the client: the same for requests on one connection
   target: string; // as sent on the request line
   path: string;
   params: Record<string, string>;
@@ -40,6 +41,7 @@ export class FakeApi {
     this.#server.on("connect", (request, socket) => {
       socket.on("error", () => {});
       this.requests.push({
+        port: 0,
         method: "CONNECT",
         target: request.url ?? "",
         path: "",
@@ -64,6 +66,13 @@ export class FakeApi {
     return `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
   }
 
+  /** Open connections, also unused ones. */
+  connections(): Promise<number> {
+    return new Promise((resolve, reject) =>
+      this.#server.getConnections((error, count) => (error ? reject(error) : resolve(count))),
+    );
+  }
+
   /** Clients that closed the connection before their answer was complete. */
   get disconnects(): number {
     return this.#disconnects;
@@ -85,6 +94,7 @@ export class FakeApi {
     for await (const chunk of request) body += chunk;
     const url = new URL(request.url ?? "/", "http://localhost");
     const recorded: Recorded = {
+      port: request.socket.remotePort ?? 0,
       method: request.method ?? "",
       target: request.url ?? "",
       path: url.pathname,
@@ -99,7 +109,7 @@ export class FakeApi {
     const next = this.#answers.shift() ?? { status: 599, body: "no scripted answer" };
     const answer = typeof next === "function" ? next(recorded) : next;
     answer.before?.(recorded);
-    if (answer.delay) await pause(answer.delay);
+    if (answer.delay) await serverPause(answer.delay);
     if (answer.cut) {
       request.socket.destroy();
       return;
@@ -113,11 +123,11 @@ export class FakeApi {
     response.writeHead(answer.status ?? 200, headers);
     if (answer.stall) {
       response.flushHeaders();
-      await pause(answer.stall);
+      await serverPause(answer.stall);
     }
     for (const chunk of answer.slow ?? []) {
       response.write(chunk);
-      await pause(60);
+      await serverPause(60);
     }
     response.end(answer.json !== undefined ? JSON.stringify(answer.json) : answer.body);
   }
@@ -125,4 +135,9 @@ export class FakeApi {
 
 export function pause(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Does not keep the test process alive: the answer can be one that nobody waits for any more. */
+function serverPause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms).unref());
 }

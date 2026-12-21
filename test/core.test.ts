@@ -19,7 +19,7 @@ import { meJson, TEST_KEY } from "./helpers.ts";
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 function respond(status: number, body: string, headers: Record<string, string> = {}) {
-  return errorFromResponse({ status, headers: new Headers(headers), body: Buffer.from(body) });
+  return errorFromResponse({ status, headers, body: Buffer.from(body) });
 }
 
 function apiError(status: number, retryable = false, retryAfter: number | null = null): sdk.APIError {
@@ -115,7 +115,7 @@ test("error classes by status", () => {
 });
 
 test("a 502 without our JSON is an APIError", () => {
-  const error = respond(502, "<html>Bad Gateway</html>", { "X-Request-Id": "req_x" });
+  const error = respond(502, "<html>Bad Gateway</html>", { "x-request-id": "req_x" });
   assert.equal(error?.constructor, sdk.APIError);
   assert.deepEqual([error?.code, error?.retryable, error?.requestId], ["http_502", true, "req_x"]);
   for (const body of ["null", "[]", '{"error": "text"}', '{"error": null}']) {
@@ -128,9 +128,9 @@ test("retry_after becomes milliseconds; null and empty are unknown, not 0", () =
   assert.equal(apiError(429, true, 0.1).retryAfterMs, 100);
   assert.equal(apiError(429, true, 0).retryAfterMs, 0);
   assert.equal(apiError(429, true, null).retryAfterMs, null);
-  assert.equal(respond(429, "", { "Retry-After": "7" })?.retryAfterMs, 7000);
-  assert.equal(respond(429, "", { "Retry-After": "" })?.retryAfterMs, null);
-  assert.equal(respond(429, "", { "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT" })?.retryAfterMs, null);
+  assert.equal(respond(429, "", { "retry-after": "7" })?.retryAfterMs, 7000);
+  assert.equal(respond(429, "", { "retry-after": "" })?.retryAfterMs, null);
+  assert.equal(respond(429, "", { "retry-after": "Wed, 21 Oct 2026 07:28:00 GMT" })?.retryAfterMs, null);
 });
 
 test("the retry decision", () => {

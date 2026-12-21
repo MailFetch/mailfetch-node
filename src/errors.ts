@@ -57,6 +57,9 @@ export class ValidationError extends APIError {}
 /** 429: too many requests in this second. `retryAfterMs` says how long to wait, when known. */
 export class RateLimitError extends APIError {}
 
+/** parseWebhook(): the MailFetch-Signature does not match the body or the secret, is malformed, or is too old. */
+export class WebhookSignatureError extends MailFetchError {}
+
 /** No matching email arrived before the deadline. */
 export class WaitTimeoutError extends MailFetchError {
   /** The address (or the tag of a stream) that was waited for. */

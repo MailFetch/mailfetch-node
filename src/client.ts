@@ -1,3 +1,4 @@
+import { Addresses } from "./addresses.ts";
 import {
   type ApiRequest,
   type ApiResponse,
@@ -28,7 +29,7 @@ import {
   NotFoundError,
   RateLimitError,
 } from "./errors.ts";
-import { send, sleep } from "./http.ts";
+import { type Account, Pool, send, sleep } from "./http.ts";
 import { Messages } from "./messages.ts";
 import {
   domainsFromJson,
@@ -40,6 +41,7 @@ import {
   parseBody,
 } from "./models.ts";
 import { now } from "./time.ts";
+import { Webhooks } from "./webhooks.ts";
 
 export interface MailFetchOptions {
   /** Default: the environment variable MAILFETCH_KEY. */
@@ -79,8 +81,10 @@ export interface WaitOptions {
  */
 export class MailFetch {
   readonly messages: Messages = new Messages(this);
-  readonly #apiKey: string;
-  readonly #baseUrl: string;
+  readonly addresses: Addresses = new Addresses(this);
+  readonly webhooks: Webhooks = new Webhooks(this);
+  readonly #account: Account;
+  readonly #pool = new Pool();
   readonly #running = new Map<AbortController, Promise<unknown>>();
   #closed = false;
   #me: Promise<Me> | null = null;
@@ -91,8 +95,10 @@ export class MailFetch {
 
   constructor(options: MailFetchOptions = {}) {
     checkOptions(options, ["apiKey", "baseUrl"]);
-    this.#apiKey = resolveApiKey(options.apiKey, process.env.MAILFETCH_KEY);
-    this.#baseUrl = checkBaseUrl(options.baseUrl ?? DEFAULT_BASE_URL);
+    this.#account = {
+      apiKey: resolveApiKey(options.apiKey, process.env.MAILFETCH_KEY),
+      baseUrl: checkBaseUrl(options.baseUrl ?? DEFAULT_BASE_URL),
+    };
   }
 
   /** Plan, account code, mail domains, limits and usage. Always asks the API. */
@@ -149,7 +155,7 @@ export class MailFetch {
         const seconds = waitSeconds(deadline - this._now());
         if (seconds === 0) throw waitTimeoutError(to, timeout, last);
         const request = waitRequest(to, since, seconds, from, subject);
-        const result = await this.#attempt(request, seconds * 1000 + WAIT_READ_MARGIN, signal, true);
+        const result = await this.#attempt(null, request, seconds * 1000 + WAIT_READ_MARGIN, signal);
         if (!(result instanceof MailFetchError)) {
           if (result.status === 200) return parseBody(result.body, messageFromJson);
           last = null; // 204: nothing yet
@@ -170,6 +176,7 @@ export class MailFetch {
       ignoreUnhandled(promise);
       operation.abort(new MailFetchError(CLOSED_MESSAGE));
     }
+    this.#pool.destroy();
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
@@ -177,7 +184,7 @@ export class MailFetch {
   }
 
   [Symbol.for("nodejs.util.inspect.custom")](): string {
-    return `MailFetch(baseUrl=${JSON.stringify(this.#baseUrl)})`;
+    return `MailFetch(baseUrl=${JSON.stringify(this.#account.baseUrl)})`;
   }
 
   /** @internal */
@@ -216,13 +223,13 @@ export class MailFetch {
 
   /** Send once: a 2xx response, or the error to retry or throw. Rejects only for what no retry can change. */
   async #attempt(
+    pool: Pool | null,
     request: ApiRequest,
     readTimeout: number,
     signal: AbortSignal,
-    fresh: boolean,
   ): Promise<ApiResponse | APIError | MailFetchConnectionError> {
     try {
-      const response = await send(this.#baseUrl, this.#apiKey, request, readTimeout, signal, fresh);
+      const response = await send(this.#account, pool, request, readTimeout, signal);
       return errorFromResponse(response) ?? response;
     } catch (error) {
       if (error instanceof MailFetchConnectionError) return error;
@@ -232,17 +239,19 @@ export class MailFetch {
 
   /** @internal Send with retries; resolves with a 2xx response. */
   async _call(request: ApiRequest, signal: AbortSignal): Promise<ApiResponse> {
+    let pool: Pool | null = this.#pool;
     let mayBeDone = false; // an earlier attempt may have reached the server
     for (let attempt = 1; ; attempt++) {
-      const result = await this.#attempt(request, READ_TIMEOUT, signal, attempt > 1);
+      const result = await this.#attempt(pool, request, READ_TIMEOUT, signal);
       if (!(result instanceof MailFetchError)) return result;
       // A DELETE that was sent again and is now "not found" was done by an earlier attempt.
       if (request.method === "DELETE" && mayBeDone && result instanceof NotFoundError) {
-        return { status: 204, headers: new Headers(), body: Buffer.alloc(0) };
+        return { status: 204, headers: {}, body: Buffer.alloc(0) };
       }
       const delay = retryDelay(request, attempt, result);
       if (delay === null) throw result;
       if (!(result instanceof RateLimitError)) mayBeDone = true;
+      if (result instanceof MailFetchConnectionError) pool = null; // the kept connections may be dead too
       await this._sleep(delay, signal);
     }
   }

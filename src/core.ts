@@ -1,5 +1,6 @@
 /** What the SDK knows about the API, without any I/O: requests, validation, errors and the retry decision. */
 import { randomInt } from "node:crypto";
+import type { IncomingHttpHeaders } from "node:http";
 import { types } from "node:util";
 import {
   APIError,
@@ -81,7 +82,7 @@ export interface ApiRequest {
 
 export interface ApiResponse {
   readonly status: number;
-  readonly headers: Headers;
+  readonly headers: IncomingHttpHeaders;
   readonly body: Buffer;
 }
 
@@ -97,6 +98,7 @@ export function requestHeaders(request: ApiRequest, apiKey: string): Record<stri
     Authorization: `Bearer ${apiKey}`,
     "User-Agent": `mailfetch-node/${VERSION}`,
     Accept: "application/json",
+    "Accept-Encoding": "identity", // nothing here can decompress
   };
   if (request.body !== undefined) headers["Content-Type"] = "application/json";
   return headers;
@@ -191,6 +193,59 @@ export function deleteMessageRequest(id: string): ApiRequest {
 
 export function deleteAllRequest(to: string): ApiRequest {
   return { method: "DELETE", path: "/v1/messages", params: { to: required(to, "to") } };
+}
+
+export function claimRequest(local: string, domain: string): ApiRequest {
+  const body = JSON.stringify({ local: required(local, "local"), domain: required(domain, "domain") });
+  return { method: "POST", path: "/v1/addresses", body };
+}
+
+export const listAddressesRequest: ApiRequest = { method: "GET", path: "/v1/addresses" };
+
+export function releaseRequest(address: string): ApiRequest {
+  return { method: "DELETE", path: `/v1/addresses/${segment(address, "address")}` };
+}
+
+export const listWebhooksRequest: ApiRequest = { method: "GET", path: "/v1/webhooks" };
+
+export function createWebhookRequest(url: string, filterTo: string | null | undefined): ApiRequest {
+  if (typeof (filterTo ?? "") !== "string") throw new TypeError("filterTo must be a string");
+  return {
+    method: "POST",
+    path: "/v1/webhooks",
+    body: JSON.stringify({ url: required(url, "url"), filter_to: filterTo ?? null }),
+    resend: false,
+    note: "The webhook may have been created: check webhooks.list() before creating it again.",
+  };
+}
+
+export function deleteWebhookRequest(id: string): ApiRequest {
+  return { method: "DELETE", path: `/v1/webhooks/${segment(id, "webhookId")}` };
+}
+
+export function enableWebhookRequest(id: string): ApiRequest {
+  return { method: "POST", path: `/v1/webhooks/${segment(id, "webhookId")}/enable` };
+}
+
+/** Sent again, it returns the test delivery that is still pending or, at worst, queues one more test event. */
+export function testWebhookRequest(id: string): ApiRequest {
+  return { method: "POST", path: `/v1/webhooks/${segment(id, "webhookId")}/test` };
+}
+
+export function deliveriesRequest(id: string, size: number, cursor: string | null): ApiRequest {
+  const params = query({ limit: String(size), cursor });
+  return { method: "GET", path: `/v1/webhooks/${segment(id, "webhookId")}/deliveries`, params };
+}
+
+/** Never sent again: a second one can make a second real attempt at the receiving server. */
+export function retryDeliveryRequest(id: string, deliveryId: string): ApiRequest {
+  const delivery = `deliveries/${segment(deliveryId, "deliveryId")}`;
+  return {
+    method: "POST",
+    path: `/v1/webhooks/${segment(id, "webhookId")}/${delivery}/retry`,
+    resend: false,
+    note: "The delivery may have been retried: check webhooks.deliveries() before retrying it again.",
+  };
 }
 
 /** UTC with milliseconds, as the API compares it. */
@@ -304,7 +359,8 @@ export function errorFromResponse(response: ApiResponse): APIError | null {
     // not our JSON
   }
   const detail = data?.error;
-  const requestId = typeof data?.request_id === "string" ? data.request_id : headers.get("x-request-id");
+  const requestId =
+    typeof data?.request_id === "string" ? data.request_id : String(headers["x-request-id"] ?? "") || null;
   const ErrorClass = ERROR_CLASSES[status] ?? APIError;
   if (typeof detail?.code === "string") {
     const message = String(detail.message ?? "");
@@ -313,7 +369,7 @@ export function errorFromResponse(response: ApiResponse): APIError | null {
   }
   const message = `HTTP ${status} without a MailFetch error body`;
   const retryable = status === 429 || status >= 500;
-  const retryAfterMs = secondsToMs(headers.get("retry-after"));
+  const retryAfterMs = secondsToMs(headers["retry-after"]);
   return new ErrorClass(status, `http_${status}`, message, retryable, requestId, retryAfterMs);
 }
 
@@ -337,7 +393,7 @@ export function retryDelay(request: ApiRequest, attempt: number, error: MailFetc
   return cut || serverError ? (BACKOFF[attempt - 1] ?? null) : null;
 }
 
-/** The connection error for a failed fetch, with the secrets masked. */
+/** The connection error for a request, with the secrets masked. */
 export function connectionError(
   request: ApiRequest,
   reason: string,
