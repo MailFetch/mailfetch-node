@@ -1,16 +1,24 @@
-/** The built package, installed into an empty project the way npm does it. Needs `npm run build` first. */
+/** The packed package, installed by npm into an empty project. Needs `npm run build` first. */
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 
 const project = mkdtempSync(join(tmpdir(), "mailfetch-package-"));
 after(() => rmSync(project, { recursive: true, force: true }));
-for (const name of ["package.json", "dist"]) {
-  cpSync(name, join(project, "node_modules", "mailfetch", name), { recursive: true });
+
+/** npm, started with node: on Windows it is a .cmd file, which execFile cannot start. */
+function npm(cwd: string, ...args: string[]): string {
+  const cli = process.env.npm_execpath;
+  assert.ok(cli, "run this with npm run test:package");
+  return execFileSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8", timeout: 60_000 });
 }
+npm(".", "pack", "--pack-destination", project);
+const tarball = readdirSync(project).find((name) => name.endsWith(".tgz"));
+writeFileSync(join(project, "package.json"), '{ "private": true }');
+npm(project, "install", "--offline", "--no-audit", "--no-fund", `./${tarball}`);
 
 /** Run Node in the project; rejects with everything the program wrote. */
 function run(...args: string[]): Promise<string> {
@@ -25,6 +33,19 @@ function file(name: string, text: string): string {
   writeFileSync(join(project, name), text);
   return name;
 }
+
+test("the package has only the files it needs", () => {
+  const folder = join(project, "node_modules", "mailfetch");
+  const files = readdirSync(folder, { recursive: true, encoding: "utf8" }).map((name) =>
+    name.replaceAll("\\", "/"),
+  );
+  const allowed = /^(package\.json|README\.md|CHANGELOG\.md|LICENSE|dist|dist\/[a-z-]+(\.d\.ts|\.js))$/;
+  assert.deepEqual(
+    files.filter((name) => !allowed.test(name)),
+    [],
+  );
+  for (const name of ["LICENSE", "dist/index.js", "dist/index.d.ts"]) assert.ok(files.includes(name), name);
+});
 
 // instanceof with an error we make and with one that the package throws.
 const CHECK = `

@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 22 }
+          - { os: ubuntu-latest, node: 24 }
+          - { os: ubuntu-latest, node: 26 }
+          - { os: windows-latest, node: 22 }
+          - { os: windows-latest, node: 26 }
+          - { os: macos-latest, node: 26 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --ignore-scripts
+      # The TLS proxy tests make a certificate with openssl. Without it they skip themselves and say why.
+      - name: openssl version
+        run: openssl version || echo "::warning::no openssl on ${{ matrix.os }}, so the TLS proxy tests are skipped"
+      - run: npm run check
+
+  # The package as users get it: on the oldest Node, and inside Jest.
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: Pack and install into an empty project
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          mkdir "$RUNNER_TEMP/project"
+          npm pack --pack-destination "$RUNNER_TEMP/project"
+          cp test/jest/fake-timers.test.cjs "$RUNNER_TEMP/project"
+          cd "$RUNNER_TEMP/project"
+          echo '{ "private": true }' > package.json
+          npm install --ignore-scripts --no-audit --no-fund ./mailfetch-*.tgz jest@30.5.2
+      - name: Jest with fake timers
+        working-directory: ${{ runner.temp }}/project
+        run: npx --no-install jest --testMatch '**/*.test.cjs'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.0.0
+      - name: Use it on Node 22.0.0
+        working-directory: ${{ runner.temp }}/project
+        run: |
+          node --version
+          node -e 'console.log(typeof require("mailfetch").MailFetch)'
+          cat > request.mjs <<'EOF'
+          import { createServer } from "node:http";
+          import { MailFetch } from "mailfetch";
+          const server = createServer((_, response) => response.end('{ "domains": ["pluh.app"] }')).listen(0, "127.0.0.1");
+          await new Promise((resolve) => server.once("listening", resolve));
+          const mf = new MailFetch({ apiKey: "k", baseUrl: `http://127.0.0.1:${server.address().port}` });
+          console.log(await mf.domains());
+          await mf.close();
+          server.close();
+          EOF
+          node request.mjs
