@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { inspect } from "node:util";
 import { Pool, sleep } from "../src/http.ts";
 import * as sdk from "../src/index.ts";
-import { FakeApi, pause } from "./fake-api.ts";
+import { FakeApi, pause, until } from "./fake-api.ts";
 import { errorJson, itemJson, meJson, runProgram, sendTo, setup, TEST_KEY } from "./helpers.ts";
 
 const DOMAINS = { json: { domains: ["pluh.app"] } };
@@ -119,11 +119,11 @@ test("the read timeout is silence, not the total", async (t) => {
   const { api } = await setup(t);
   const { signal } = new AbortController();
   const request = { method: "GET", path: "/v1/domains" } as const;
-  api.answer({ slow: ["a", "b", "c", "d"] }); // 240 ms in total, 60 ms between chunks
-  const response = await sendTo(api.url, request, 150, signal);
-  assert.equal(Buffer.from(response.body).toString(), "abcd");
-  api.answer({ delay: 100, stall: 100, body: "late" }); // 200 ms before the first byte of the body
-  assert.equal((await sendTo(api.url, request, 150, signal)).status, 200);
+  api.answer({ slow: ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"] }); // 600 ms in total, 60 ms between chunks
+  const response = await sendTo(api.url, request, 400, signal);
+  assert.equal(Buffer.from(response.body).toString(), "abcdefghij");
+  api.answer({ delay: 250, stall: 250, body: "late" }); // 500 ms before the first byte of the body
+  assert.equal((await sendTo(api.url, request, 400, signal)).status, 200);
   api.answer({ stall: 400, body: "too late" });
   await connectionFails(sendTo(api.url, request, 100, signal), /no answer for 0.1 seconds/);
   api.answer({ delay: 400, ...DOMAINS });
@@ -140,8 +140,7 @@ test("close() ends a running request at once", async (t) => {
   await mf.close();
   await rejected;
   assert.ok(performance.now() - started < 200);
-  await pause(50);
-  assert.equal(api.disconnects, 1);
+  await until(() => api.disconnects === 1);
   assert.equal(api.requests.length, 1);
 });
 
@@ -325,8 +324,7 @@ test("close() closes the kept connections", async (t) => {
   await mf.domains();
   assert.equal(await api.connections(), 1);
   await mf.close();
-  await pause(50);
-  assert.equal(await api.connections(), 0);
+  await until(async () => (await api.connections()) === 0);
 });
 
 test("the client can be disposed of", async (t) => {

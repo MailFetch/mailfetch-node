@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import { inspect } from "node:util";
+import { runInNewContext } from "node:vm";
 import * as sdk from "../src/index.ts";
 import { deliveryJson, errorJson, setup, webhookJson } from "./helpers.ts";
 
@@ -44,6 +45,7 @@ test("create is never sent again after a cut or a 503, but after a 429", async (
   api.answer(limited, { status: 201, json: webhookJson({ secret: SECRET }) });
   assert.equal((await mf.webhooks.create(URL)).id, "whk_1");
   assert.deepEqual(sleeps, [1000]);
+  assert.ok(api.requests.every((request) => request.headers.connection === "close")); // never a kept connection
   assert.deepEqual(JSON.parse(api.requests[3]?.body ?? ""), { url: URL, filter_to: null });
 });
 
@@ -177,12 +179,22 @@ test("the vector passes, one changed byte or another secret does not", (t) => {
   assert.throws(() => parseWebhook(changed, VECTOR.signature, VECTOR.secret), sdk.WebhookSignatureError);
 });
 
+test("bytes from another realm (Jest), and a view into a larger buffer", (t) => {
+  clockAt(t, 10);
+  const foreign = runInNewContext("Uint8Array.from(bytes)", { bytes: [...BODY] });
+  assert.equal(foreign instanceof Uint8Array, false);
+  assert.equal(verify(VECTOR.signature, foreign), true);
+  const larger = new Uint8Array(BODY.length + 20);
+  larger.set(BODY, 10);
+  assert.equal(verify(VECTOR.signature, new Uint8Array(larger.buffer, 10, BODY.length)), true);
+});
+
 test("the tolerance, in the past and in the future", (t) => {
   for (const [offset, expected] of [
     [300, true],
     [-300, true],
-    [301, false],
-    [-301, false],
+    [300.001, false],
+    [-300.001, false],
   ] as const) {
     clockAt(t, offset);
     assert.equal(verify(VECTOR.signature), expected, String(offset));

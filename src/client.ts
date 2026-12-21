@@ -29,7 +29,7 @@ import {
   NotFoundError,
   RateLimitError,
 } from "./errors.ts";
-import { type Account, Pool, send, sleep } from "./http.ts";
+import { type Account, type OpenAnswer, open, Pool, send, sleep } from "./http.ts";
 import { Messages } from "./messages.ts";
 import {
   domainsFromJson,
@@ -40,6 +40,7 @@ import {
   type Page,
   parseBody,
 } from "./models.ts";
+import { Stream, type StreamOptions } from "./stream.ts";
 import { now } from "./time.ts";
 import { Webhooks } from "./webhooks.ts";
 
@@ -88,6 +89,8 @@ export class MailFetch {
   readonly #running = new Map<AbortController, Promise<unknown>>();
   #closed = false;
   #me: Promise<Me> | null = null;
+  /** @internal The open ones. */
+  readonly _streams = new Set<Stream>();
   /** @internal tests replace it */
   _sleep = sleep;
   /** @internal tests replace it */
@@ -169,6 +172,36 @@ export class MailFetch {
     }, options?.signal);
   }
 
+  /**
+   * New messages as they arrive, over one open connection. Resolves when it is connected: an email sent from then on is
+   * not missed. Always close it:
+   *
+   * ```ts
+   * const events = await mf.stream({ to });
+   * try {
+   *   // ... your app sends the email
+   *   const msg = await events.nextMessage();
+   * } finally {
+   *   await events.close();
+   * }
+   * ```
+   *
+   * Or `await using events = await mf.stream({ to })`. Messages have no text, html or headers.
+   */
+  stream(options: StreamOptions = {}): Promise<Stream> {
+    return this._operation(async () => {
+      checkOptions(options, ["to", "tag", "timeout", "signal"]);
+      const stream = new Stream(this, options);
+      try {
+        await stream._connect(); // the first connection: any error is thrown at once
+        return stream;
+      } catch (error) {
+        await stream.close();
+        throw error;
+      }
+    }, options?.signal);
+  }
+
   /** End everything that is still running. Every later call fails with a MailFetchError; twice is fine. */
   async close(): Promise<void> {
     this.#closed = true;
@@ -176,6 +209,7 @@ export class MailFetch {
       ignoreUnhandled(promise);
       operation.abort(new MailFetchError(CLOSED_MESSAGE));
     }
+    for (const stream of this._streams) stream._end(new MailFetchError(CLOSED_MESSAGE));
     this.#pool.destroy();
   }
 
@@ -238,8 +272,12 @@ export class MailFetch {
   }
 
   /** @internal Send with retries; resolves with a 2xx response. */
-  async _call(request: ApiRequest, signal: AbortSignal): Promise<ApiResponse> {
-    let pool: Pool | null = this.#pool;
+  async _call(
+    request: ApiRequest,
+    signal: AbortSignal,
+    // A request that is never sent again gets no second chance, so not a kept connection that may be dead.
+    pool: Pool | null = request.resend === false ? null : this.#pool,
+  ): Promise<ApiResponse> {
     let mayBeDone = false; // an earlier attempt may have reached the server
     for (let attempt = 1; ; attempt++) {
       const result = await this.#attempt(pool, request, READ_TIMEOUT, signal);
@@ -254,6 +292,11 @@ export class MailFetch {
       if (result instanceof MailFetchConnectionError) pool = null; // the kept connections may be dead too
       await this._sleep(delay, signal);
     }
+  }
+
+  /** @internal Send once over a new connection and wait only for the headers. */
+  _open(request: ApiRequest, signal: AbortSignal): Promise<OpenAnswer> {
+    return open(this.#account, null, request, signal);
   }
 
   /** @internal The items of all pages, at most `limit`. Builds the first request now, so that bad arguments throw. */

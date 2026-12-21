@@ -78,6 +78,8 @@ export interface ApiRequest {
   readonly resend?: false;
   /** Added to the connection error of a request that is not resent. */
   readonly note?: string;
+  /** Extra headers of this request; they replace the defaults. */
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 export interface ApiResponse {
@@ -101,7 +103,7 @@ export function requestHeaders(request: ApiRequest, apiKey: string): Record<stri
     "Accept-Encoding": "identity", // nothing here can decompress
   };
   if (request.body !== undefined) headers["Content-Type"] = "application/json";
-  return headers;
+  return { ...headers, ...request.headers };
 }
 
 export function resolveApiKey(apiKey: string | null | undefined, fromEnv: string | undefined): string {
@@ -318,6 +320,18 @@ export function waitTimeoutError(to: string, timeout: number, last: MailFetchErr
   const text = `No email to ${to} within ${timeout / 1000} seconds`;
   if (!last) return new WaitTimeoutError(text, to, timeout);
   return new WaitTimeoutError(`${text}; last error: ${last.message}`, to, timeout, { cause: last });
+}
+
+// ---------------------------------------------------------------- stream
+
+export function streamRequest(
+  to: string | undefined,
+  tag: string | undefined,
+  lastEventId: string | null,
+): ApiRequest {
+  const headers: Record<string, string> = { Accept: "text/event-stream" };
+  if (lastEventId !== null) headers["Last-Event-ID"] = lastEventId;
+  return { method: "GET", path: "/v1/stream", params: query({ to, tag }), headers };
 }
 
 // ---------------------------------------------------------------- addresses

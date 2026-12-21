@@ -21,10 +21,6 @@ const camel = (name: string) => name.replace(/_([a-z])/g, (_, letter: string) =>
 const snake = (name: string) => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 const keys = (value: object) => Object.keys(value).map(snake).sort();
 
-/** In Python and not here yet. Empty before the first release. */
-const MISSING = {
-  client: ["stream"],
-};
 /** Intended differences: one client class, a constant in the style of Node, and an error that ends with Error. */
 const RENAMED: Record<string, string | null> = {
   AsyncMailFetch: null,
@@ -61,7 +57,7 @@ const publicMethods = (target: object) =>
 
 test("the same methods", () => {
   const theirs = (group: string) => Object.keys(python.methods[group]).map(camel).sort();
-  assert.deepEqual([...publicMethods(mf), ...MISSING.client].sort(), theirs("client"));
+  assert.deepEqual(publicMethods(mf).sort(), theirs("client"));
   for (const group of ["messages", "addresses", "webhooks"] as const) {
     assert.deepEqual(publicMethods(mf[group]).sort(), theirs(group));
   }
@@ -86,6 +82,7 @@ test("the same options; signal is ours", async () => {
   const calls: [string, string, (options: object) => unknown, ...string[]][] = [
     ["client", "new_address", (options) => mf.newAddress("a", options)],
     ["client", "wait", (options) => mf.wait("a", options), "signal"],
+    ["client", "stream", (options) => mf.stream(options), "signal"],
     ["messages", "list", (options) => mf.messages.list(options)],
     ["messages", "get", (options) => mf.messages.get("a", options)],
     ["webhooks", "create", (options) => mf.webhooks.create("a", options)],

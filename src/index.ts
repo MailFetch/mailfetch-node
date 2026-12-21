@@ -30,6 +30,7 @@ export type {
   WebhookCreated,
   WebhookEvent,
 } from "./models.ts";
+export type { Stream, StreamOptions } from "./stream.ts";
 export { VERSION } from "./version.ts";
 export { parseWebhook, type SignatureHeader, type VerifyWebhookOptions, verifyWebhook } from "./webhook.ts";
 export type { CreateWebhookOptions, ListDeliveriesOptions, Webhooks } from "./webhooks.ts";

@@ -302,6 +302,11 @@ export function webhookEventFromJson(data: Json): WebhookEvent {
   };
 }
 
+/** The items of a page of messages, not checked yet. */
+export function rawMessagePage(data: Json): Page<unknown> {
+  return { items: listOf(data, "messages", (item) => item), cursor: need(data, "next_cursor") };
+}
+
 /** Decode a successful JSON body with `build`; anything unexpected becomes a MailFetchError. */
 export function parseBody<T>(body: Uint8Array, build: (data: Json) => T): T {
   let data: Json;
@@ -311,6 +316,10 @@ export function parseBody<T>(body: Uint8Array, build: (data: Json) => T): T {
     // Without the text of the SyntaxError: it quotes the body, which can hold a secret.
     throw new MailFetchError("Unexpected response from the API (not JSON)");
   }
+  return convert(data, build);
+}
+
+export function convert<T>(data: Json, build: (data: Json) => T): T {
   try {
     return build(data);
   } catch (error) {

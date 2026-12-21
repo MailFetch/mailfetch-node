@@ -5,7 +5,7 @@ import { waitRetryDelay, waitSeconds, waitSince } from "../src/core.ts";
 import { sleep } from "../src/http.ts";
 import * as sdk from "../src/index.ts";
 import { messageFromJson } from "../src/models.ts";
-import { pause } from "./fake-api.ts";
+import { pause, until } from "./fake-api.ts";
 import { errorJson, messageJson, runProgram, setup } from "./helpers.ts";
 
 const TO = "signup-x7k2m9qa.kd34@pluh.app";
@@ -178,8 +178,7 @@ test("an aborted signal ends the wait at once, during a request and during a sle
     assert.equal(api.requests.length, requests);
     await assert.rejects(mf.wait(TO, { signal: stop.signal }), (error) => error === reason); // sends nothing
   }
-  await pause(20);
-  assert.equal(api.disconnects, 1);
+  await until(() => api.disconnects === 1);
 });
 
 test("the listener is removed after a wait that ended well", async (t) => {

@@ -6,7 +6,7 @@ import { inspect } from "node:util";
 import { connect, open, Pool } from "../src/http.ts";
 import * as sdk from "../src/index.ts";
 import { chooseProxy } from "../src/proxy.ts";
-import { type Answer, FakeApi, pause } from "./fake-api.ts";
+import { type Answer, FakeApi, pause, until } from "./fake-api.ts";
 import { runProgram, sendTo, setup, TEST_KEY } from "./helpers.ts";
 
 const DOMAINS = { json: { domains: ["pluh.app"] } };
@@ -192,8 +192,7 @@ test("timeouts, aborts and cuts leave nothing open", async (t) => {
   await pause(150);
   stop.abort(new Error("my reason"));
   await aborted;
-  await pause(50);
-  assert.equal(proxy.disconnects, 4); // the cut one counts too
+  await until(() => proxy.disconnects === 4); // the cut one counts too
   assert.equal(getEventListeners(stop.signal, "abort").length, 0);
 });
 
@@ -269,11 +268,9 @@ test("a proxy that never answers CONNECT", async (t) => {
   const stop = new AbortController();
   await assert.rejects(connect(API, proxy, stop.signal, 60), /no connection within 0.06 seconds/);
   const aborted = assert.rejects(connect(API, proxy, stop.signal), /aborted/);
-  await pause(50);
-  assert.equal(open.size, 1);
+  await until(() => open.size === 1);
   stop.abort();
   await aborted;
-  await pause(50);
-  assert.equal(open.size, 0);
+  await until(() => open.size === 0);
   assert.equal(getEventListeners(stop.signal, "abort").length, 0);
 });

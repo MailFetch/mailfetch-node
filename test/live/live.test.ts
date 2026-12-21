@@ -1,4 +1,4 @@
-/** Against the real API, with real emails: 2 per run. Needs MAILFETCH_KEY and SMOKE_SMTP_* in the environment. */
+/** Against the real API, with real emails: 3 per run. Needs MAILFETCH_KEY and SMOKE_SMTP_* in the environment. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MailFetch, NotFoundError, WaitTimeoutError } from "../../src/index.ts";
@@ -47,4 +47,21 @@ test("two emails to one address: wait, after, and the messages", { skip, timeout
   await assert.rejects(mf.messages.get(welcome.id), NotFoundError);
   await mf.messages.deleteAll(to);
   await assert.rejects(mf.messages.get(reset.id), NotFoundError);
+});
+
+test("one email over a stream", { skip, timeout: 120_000 }, async (t) => {
+  assert.ok(smtp);
+  const mf = new MailFetch();
+  t.after(() => mf.close());
+  const to = await mf.newAddress("node-stream", { domain: "pluh.app" });
+  const events = await mf.stream({ to, timeout: 80_000 });
+  try {
+    await sendMail(smtp, to, "Your verification code", "<p>Your code is <b>482913</b></p>");
+    const message = await events.nextMessage();
+    assert.deepEqual([message.to, message.code, message.html], [to, "482913", null]);
+    assert.match((await mf.messages.get(message.id)).html ?? "", /482913/);
+  } finally {
+    await events.close();
+  }
+  await mf.messages.deleteAll(to);
 });

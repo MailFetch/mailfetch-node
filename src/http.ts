@@ -273,3 +273,21 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener("abort", onAbort, { once: true });
   });
 }
+
+/** The result of `promise`, or null after `ms`; rejects at once with the reason of `signal`. */
+export async function within<T>(promise: Promise<T>, ms: number, signal: AbortSignal): Promise<T | null> {
+  const stop = new AbortController();
+  const onAbort = () => stop.abort(signal.reason);
+  signal.throwIfAborted();
+  signal.addEventListener("abort", onAbort);
+  try {
+    // A promise that is already done wins, also with ms = 0.
+    return await Promise.race([
+      promise,
+      sleep(Math.min(Math.max(0, ms), 2 ** 31 - 1), stop.signal).then(() => null),
+    ]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    stop.abort();
+  }
+}

@@ -23,6 +23,13 @@ export interface Answer {
   raw?: string; // written as is instead of an HTTP response
   slow?: string[]; // body chunks, 60 ms apart
   before?: (request: Recorded) => void; // runs when the request arrives
+  /**
+   * Server-Sent Events: text to send, a pause in ms, "hold" (until the client goes away) or "cut". After the last step
+   * the body ends cleanly.
+   */
+  stream?: (string | number | Buffer)[];
+  chunked?: boolean; // of a stream; default: true
+  date?: boolean; // false: a stream without a Date header
   stall?: number; // ms between the headers and the body
 }
 
@@ -118,6 +125,10 @@ export class FakeApi {
       request.socket.end(answer.raw);
       return;
     }
+    if (answer.stream) {
+      await this.#stream(response, answer);
+      return;
+    }
     const headers = { ...answer.headers };
     if (answer.json !== undefined) headers["Content-Type"] = "application/json";
     response.writeHead(answer.status ?? 200, headers);
@@ -131,10 +142,37 @@ export class FakeApi {
     }
     response.end(answer.json !== undefined ? JSON.stringify(answer.json) : answer.body);
   }
+
+  async #stream(response: http.ServerResponse, answer: Answer): Promise<void> {
+    response.sendDate = answer.date ?? true;
+    response.chunkedEncoding = answer.chunked ?? true;
+    response.writeHead(200, { "Content-Type": "text/event-stream", Connection: "close" });
+    response.flushHeaders();
+    for (const step of answer.stream ?? []) {
+      if (response.destroyed) return;
+      if (step === "hold") return;
+      if (step === "cut") {
+        response.destroy();
+        return;
+      }
+      if (typeof step === "number") await serverPause(step);
+      else await new Promise((resolve) => response.write(step, resolve));
+    }
+    response.end();
+  }
 }
 
 export function pause(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Wait until `condition` is true; an error after 5 s. */
+export async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
+  const end = performance.now() + 5000;
+  while (!(await condition())) {
+    if (performance.now() > end) throw new Error(`still false: ${condition}`);
+    await pause(5);
+  }
 }
 
 /** Does not keep the test process alive: the answer can be one that nobody waits for any more. */
