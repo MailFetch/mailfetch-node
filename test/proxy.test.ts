@@ -5,7 +5,7 @@ import { type TestContext, test } from "node:test";
 import { inspect } from "node:util";
 import { connect, open, Pool } from "../src/http.ts";
 import * as sdk from "../src/index.ts";
-import { chooseProxy } from "../src/proxy.ts";
+import { chooseProxy, proxyEnv } from "../src/proxy.ts";
 import { type Answer, FakeApi, pause, until } from "./fake-api.ts";
 import { runProgram, sendTo, setup, TEST_KEY } from "./helpers.ts";
 
@@ -29,7 +29,7 @@ async function setupProxy(t: TestContext) {
 
 const LOGIN = `Basic ${Buffer.from("user:pw/secret").toString("base64")}`;
 
-function chosen(env: Record<string, string>, target: URL = API): string | null {
+function chosen(env: Record<string, string | undefined>, target: URL = API): string | null {
   return chooseProxy(target, env).proxy?.href ?? null;
 }
 
@@ -45,6 +45,23 @@ test("which proxy: the rules of Python", () => {
   assert.equal(chosen({ HTTP_PROXY: "http://a:1", REQUEST_METHOD: "GET" }, http), null);
   assert.equal(chosen({ http_proxy: "http://a:1", REQUEST_METHOD: "GET" }, http), "http://a:1/");
   assert.equal(chosen({ ALL_PROXY: "http://a:1" }), null); // not read
+});
+
+test("Windows: the case of the names does not matter, and HTTP_PROXY of a CGI program is still ignored", () => {
+  // Like process.env there: a name is found in any case.
+  const windows = (values: Record<string, string | undefined>) =>
+    proxyEnv(
+      new Proxy(values, {
+        get: (all, name) =>
+          Object.entries(all).find(([key]) => key.toUpperCase() === String(name).toUpperCase())?.[1],
+      }),
+      "win32",
+    );
+  const http = new URL("http://api.mailfetch.dev/");
+  assert.equal(chosen(windows({ Https_Proxy: "http://a:1" })), "http://a:1/");
+  assert.equal(chosen(windows({ http_proxy: "http://a:1" }), http), "http://a:1/");
+  assert.equal(chosen(windows({ https_proxy: "http://a:1", no_proxy: "mailfetch.dev" })), null);
+  assert.equal(chosen(windows({ HTTP_PROXY: "http://a:1", REQUEST_METHOD: "GET" }), http), null);
 });
 
 test("NO_PROXY", () => {

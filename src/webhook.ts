@@ -30,8 +30,9 @@ export function verifyWebhook(
 ): boolean {
   if (!types.isUint8Array(body)) {
     throw new TypeError(
-      "body must be the raw request body as a Buffer or Uint8Array, exactly as received (express.raw() in Express, " +
-        "Buffer.from(await request.arrayBuffer()) with a web Request): parsed and written again, JSON has other bytes",
+      "body must be the raw request body as a Buffer or Uint8Array, exactly as received: JSON that was parsed and " +
+        'written again has other bytes. Express: express.raw({ type: "application/json" }) on this route. ' +
+        "A web Request: Buffer.from(await request.arrayBuffer())",
     );
   }
   if (typeof secret !== "string" || !secret) {

@@ -10,6 +10,15 @@ export interface ProxyChoice {
   readonly secrets: readonly string[];
 }
 
+/**
+ * The environment as chooseProxy() needs it. Windows ignores the case of the names, so `http_proxy` would also find
+ * HTTP_PROXY, and the rule for CGI programs below would not work. There all names are upper case, as in Python.
+ */
+export function proxyEnv(env: Env, platform: string): Env {
+  if (platform !== "win32") return env;
+  return Object.fromEntries(Object.entries(env).map(([name, value]) => [name.toUpperCase(), value]));
+}
+
 /** The proxy for `target` by the rules of Python's urllib. Throws for a value that cannot be used. */
 export function chooseProxy(target: URL, env: Env): ProxyChoice {
   const values = {

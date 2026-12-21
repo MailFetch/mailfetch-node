@@ -39,7 +39,9 @@ before(async () => {
   if (skip) return;
   const subject = ["-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,DNS:api.test"];
   const kind = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"];
-  execFileSync("openssl", [...kind, "-keyout", keyFile, "-out", certFile, ...subject], { stdio: "ignore" });
+  execFileSync("openssl", [...kind, "-keyout", keyFile, "-out", certFile, ...subject], {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
   const identity = { key: readFileSync(keyFile), cert: readFileSync(certFile) };
   api = https.createServer(identity, async (request, response) => {
     let body = "";

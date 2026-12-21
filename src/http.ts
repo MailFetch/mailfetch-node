@@ -9,7 +9,7 @@ import tls from "node:tls";
 import { types } from "node:util";
 import { type ApiRequest, type ApiResponse, buildUrl, connectionError, requestHeaders } from "./core.ts";
 import type { MailFetchConnectionError } from "./errors.ts";
-import { chooseProxy, hostOf, proxyHeaders } from "./proxy.ts";
+import { chooseProxy, hostOf, proxyEnv, proxyHeaders } from "./proxy.ts";
 import { clearTimer, setTimer } from "./time.ts";
 
 const CONNECT_TIMEOUT = 10_000; // ms for TCP, the tunnel and TLS together
@@ -70,7 +70,7 @@ export async function open(
   signal: AbortSignal,
 ): Promise<OpenAnswer> {
   const target = new URL(buildUrl(account.baseUrl, request));
-  const { proxy, secrets } = chooseProxy(target, process.env);
+  const { proxy, secrets } = chooseProxy(target, proxyEnv(process.env, process.platform));
   const failed = (error: unknown) => connectionError(request, describe(error), [account.apiKey, ...secrets]);
   try {
     const response = await start(

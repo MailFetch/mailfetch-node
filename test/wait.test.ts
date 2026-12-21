@@ -168,6 +168,7 @@ test("an aborted signal ends the wait at once, during a request and during a sle
   for (const requests of [1, 2]) {
     const stop = new AbortController();
     const rejected = assert.rejects(mf.wait(TO, { signal: stop.signal }), (error) => error === reason);
+    await until(() => api.requests.length === requests);
     await pause(80);
     assert.equal(getEventListeners(stop.signal, "abort").length, 1);
     const started = performance.now();
@@ -193,7 +194,7 @@ test("close() ends a wait", async (t) => {
   const { api, mf } = await setup(t);
   api.answer({ status: 204, delay: 5000 });
   const rejected = assert.rejects(mf.wait(TO), /the client is closed/);
-  await pause(50);
+  await until(() => api.requests.length === 1);
   await mf.close();
   await rejected;
   await assert.rejects(mf.wait(TO), /the client is closed/);

@@ -135,7 +135,7 @@ test("close() ends a running request at once", async (t) => {
   api.answer({ delay: 2000, ...DOMAINS });
   const call = mf.domains();
   const rejected = assert.rejects(call, CLOSED);
-  await pause(50);
+  await until(() => api.requests.length === 1);
   const started = performance.now();
   await mf.close();
   await rejected;
