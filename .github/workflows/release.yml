@@ -1,0 +1,69 @@
+# A tag v1.2.3 on main stages that version on npm by trusted publishing, without a token. A maintainer then approves it
+# on npmjs.com with 2FA; only that makes it public.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: The tag, package.json and CHANGELOG name the same version, and the commit is on main
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          version=$(node -p 'require("./package.json").version')
+          [ "$GITHUB_REF_NAME" = "v$version" ] || fail "tag $GITHUB_REF_NAME, but package.json has $version"
+          grep -qE "^## ${version//./\\.} \(20[0-9]{2}-[0-9]{2}-[0-9]{2}\)$" CHANGELOG.md || fail "CHANGELOG.md has no dated entry for $version"
+          [ "$(node -p 'require("./package.json").private')" = undefined ] || fail "package.json is still private"
+          git merge-base --is-ancestor HEAD origin/main || fail "the commit is not on main"
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      # The log shows the shasum: compare it with the one on npmjs.com before you approve.
+      - run: npm pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: mailfetch-*.tgz
+          if-no-files-found: error
+
+  check:
+    needs: pack
+    uses: ./.github/workflows/ci.yml
+
+  # The only job that can publish. It runs no code of the repository or of a dependency.
+  publish:
+    needs: [pack, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      # --provenance: without it npm would go on silently when it cannot make one.
+      - run: npm stage publish ./mailfetch-*.tgz --provenance --access public

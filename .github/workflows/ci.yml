@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+  workflow_call: # the release runs the same checks
 
 permissions:
   contents: read
