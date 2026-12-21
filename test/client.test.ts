@@ -1,24 +1,14 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import { inspect } from "node:util";
 import { send, sleep } from "../src/http.ts";
 import * as sdk from "../src/index.ts";
 import { FakeApi, pause } from "./fake-api.ts";
-import { errorJson, meJson, setup, TEST_KEY } from "./helpers.ts";
+import { errorJson, itemJson, meJson, runProgram, setup, TEST_KEY } from "./helpers.ts";
 
 const DOMAINS = { json: { domains: ["pluh.app"] } };
 const CLOSED = { name: "MailFetchError", message: "the client is closed" };
-
-/** The output of a program in its own process; it must end within 3 s. */
-function runProgram(code: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(process.execPath, ["--input-type=module", "-e", code], { timeout: 3000 }, (error, stdout) =>
-      error ? reject(error) : resolve(stdout),
-    );
-  });
-}
 
 /** Rejects with a connection error that has no cause and does not show the key. */
 async function connectionFails(call: Promise<unknown>, text: RegExp): Promise<void> {
@@ -108,7 +98,7 @@ test("a 429 waits retry_after; more than 60 s reaches the caller", async (t) => 
   await mf.domains();
   assert.deepEqual(sleeps, [2000]);
   api.answer({ status: 429, json: errorJson("rate_limited", true, 61) });
-  await assert.rejects(mf.domains(), { name: "RateLimitError", retryAfter: 61 });
+  await assert.rejects(mf.domains(), { name: "RateLimitError", retryAfterMs: 61_000 });
   assert.deepEqual(sleeps, [2000]);
 });
 
@@ -290,6 +280,25 @@ test("close() does not hide the error of a test that no longer awaits a call", a
     }, 50);`;
 
   assert.equal((await runProgram(program)).trim(), "still rejects: the client is closed");
+});
+
+test("close() marks the promise of a list that nobody awaits", async (t) => {
+  const { api } = await setup(t);
+  api.answer({ delay: 1000, json: { messages: [itemJson()], next_cursor: null } });
+  await runProgram(`
+    import { MailFetch } from "./src/index.ts";
+    const mf = new MailFetch({ apiKey: "k", baseUrl: "${api.url}" });
+    mf.messages.list().next();
+    setTimeout(() => mf.close(), 50);`);
+});
+
+test("a retry and a wait have a connection of their own, a first attempt uses the pool of fetch", async (t) => {
+  const { api, mf } = await setup(t);
+  api.answer({ status: 503 }, DOMAINS, { status: 401, json: errorJson("unauthorized") });
+  await mf.domains();
+  await assert.rejects(mf.wait("a.kd34@pluh.app"), sdk.AuthenticationError);
+  const connections = api.requests.map((request) => request.headers.connection);
+  assert.deepEqual(connections, ["keep-alive", "close", "close"]);
 });
 
 test("the client can be disposed of", async (t) => {

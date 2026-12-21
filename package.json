@@ -41,8 +41,10 @@
     "format": "biome check --write .",
     "types": "tsc -p tsconfig.test.json",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/*.test.ts\"",
+    "test:package": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/package/*.test.ts\"",
+    "test:live": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/live/*.test.ts\"",
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
-    "check": "npm run lint && npm run types && npm test && npm run build"
+    "check": "npm run lint && npm run types && npm test && npm run build && npm run test:package"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",

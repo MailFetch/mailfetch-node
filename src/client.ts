@@ -5,6 +5,7 @@ import {
   checkBaseUrl,
   checkOptions,
   checkTag,
+  checkTimeout,
   DEFAULT_BASE_URL,
   domainsRequest,
   errorFromResponse,
@@ -13,10 +14,32 @@ import {
   READ_TIMEOUT,
   resolveApiKey,
   retryDelay,
+  WAIT_READ_MARGIN,
+  waitRequest,
+  waitRetryDelay,
+  waitSeconds,
+  waitSince,
+  waitTimeoutError,
 } from "./core.ts";
-import { MailFetchConnectionError, MailFetchError, NotFoundError, RateLimitError } from "./errors.ts";
+import {
+  type APIError,
+  MailFetchConnectionError,
+  MailFetchError,
+  NotFoundError,
+  RateLimitError,
+} from "./errors.ts";
 import { send, sleep } from "./http.ts";
-import { domainsFromJson, type Me, meFromJson, parseBody } from "./models.ts";
+import { Messages } from "./messages.ts";
+import {
+  domainsFromJson,
+  type Me,
+  type Message,
+  meFromJson,
+  messageFromJson,
+  type Page,
+  parseBody,
+} from "./models.ts";
+import { now } from "./time.ts";
 
 export interface MailFetchOptions {
   /** Default: the environment variable MAILFETCH_KEY. */
@@ -29,15 +52,33 @@ export interface NewAddressOptions {
   domain?: string | undefined;
 }
 
+export interface WaitOptions {
+  /** Only emails received after this message: pass the previous one when an address is used more than once. */
+  after?: Message | undefined;
+  /** Only emails received at this time or later. Not together with `after`. */
+  since?: Date | undefined;
+  /** Milliseconds in total, also more than 60 000. Default: 30 000. */
+  timeout?: number | undefined;
+  /** Only emails from this sender. */
+  from?: string | undefined;
+  /** Only emails with this subject. */
+  subject?: string | undefined;
+  /** Ends the wait at once: the promise rejects with the reason of the signal. */
+  signal?: AbortSignal | undefined;
+}
+
 /**
  * Client of the MailFetch API.
  *
  * ```ts
  * const mf = new MailFetch(); // the apiKey option or the MAILFETCH_KEY environment variable
  * const to = await mf.newAddress("signup");
+ * // ... your app sends the email
+ * const msg = await mf.wait(to, { timeout: 60_000 });
  * ```
  */
 export class MailFetch {
+  readonly messages: Messages = new Messages(this);
   readonly #apiKey: string;
   readonly #baseUrl: string;
   readonly #running = new Map<AbortController, Promise<unknown>>();
@@ -45,6 +86,8 @@ export class MailFetch {
   #me: Promise<Me> | null = null;
   /** @internal tests replace it */
   _sleep = sleep;
+  /** @internal tests replace it */
+  _now = now;
 
   constructor(options: MailFetchOptions = {}) {
     checkOptions(options, ["apiKey", "baseUrl"]);
@@ -86,13 +129,45 @@ export class MailFetch {
     });
   }
 
+  /**
+   * Wait for an email to `to` and return it in full (the newest, if several match).
+   *
+   * Without `after` and `since` the API looks at emails from 120 s before each request. For an address used more than
+   * once, pass `after` (or `since`), so that the previous email is not returned again. Rejects with a
+   * WaitTimeoutError when nothing arrives in time. A cut connection or a short server error is retried until then.
+   */
+  wait(to: string, options: WaitOptions = {}): Promise<Message> {
+    return this._operation(async (signal) => {
+      checkOptions(options, ["after", "since", "timeout", "from", "subject", "signal"]);
+      const { from, subject } = options;
+      const timeout = options.timeout ?? 30_000;
+      const since = waitSince(options.after, options.since);
+      checkTimeout(timeout);
+      const deadline = this._now() + timeout;
+      let last: MailFetchError | null = null;
+      for (;;) {
+        const seconds = waitSeconds(deadline - this._now());
+        if (seconds === 0) throw waitTimeoutError(to, timeout, last);
+        const request = waitRequest(to, since, seconds, from, subject);
+        const result = await this.#attempt(request, seconds * 1000 + WAIT_READ_MARGIN, signal, true);
+        if (!(result instanceof MailFetchError)) {
+          if (result.status === 200) return parseBody(result.body, messageFromJson);
+          last = null; // 204: nothing yet
+          continue;
+        }
+        const delay = waitRetryDelay(result, deadline - this._now());
+        if (delay === null) throw result;
+        last = result;
+        await this._sleep(delay, signal);
+      }
+    }, options?.signal);
+  }
+
   /** End everything that is still running. Every later call fails with a MailFetchError; twice is fine. */
   async close(): Promise<void> {
     this.#closed = true;
     for (const [operation, promise] of this.#running) {
-      // Maybe nobody awaits it any more, because the test failed before that. An unhandled rejection would hide the
-      // real error; whoever does await it still gets this one.
-      promise.catch(() => {});
+      ignoreUnhandled(promise);
       operation.abort(new MailFetchError(CLOSED_MESSAGE));
     }
   }
@@ -112,43 +187,112 @@ export class MailFetch {
 
   /**
    * @internal Run `work` with a signal that is aborted by close(). Public methods return this promise itself, not one
-   * made from it: see close().
+   * made from it: see close(). `userSignal` is linked only while the work runs.
    */
-  _operation<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  _operation<T>(work: (signal: AbortSignal) => Promise<T>, userSignal?: AbortSignal | null): Promise<T> {
     const operation = new AbortController();
+    let ended = false;
+    const onAbort = () => {
+      ignoreUnhandled(promise);
+      operation.abort(userSignal?.reason);
+    };
     const run = async () => {
-      this._checkOpen();
       try {
+        this._checkOpen();
+        checkSignal(userSignal);
+        userSignal?.throwIfAborted();
+        userSignal?.addEventListener("abort", onAbort);
         return await work(operation.signal);
       } finally {
+        ended = true;
+        userSignal?.removeEventListener?.("abort", onAbort);
         this.#running.delete(operation);
       }
     };
     const promise = run();
-    if (!this.#closed) this.#running.set(operation, promise);
+    if (!ended) this.#running.set(operation, promise); // it can end before the first await
     return promise;
+  }
+
+  /** Send once: a 2xx response, or the error to retry or throw. Rejects only for what no retry can change. */
+  async #attempt(
+    request: ApiRequest,
+    readTimeout: number,
+    signal: AbortSignal,
+    fresh: boolean,
+  ): Promise<ApiResponse | APIError | MailFetchConnectionError> {
+    try {
+      const response = await send(this.#baseUrl, this.#apiKey, request, readTimeout, signal, fresh);
+      return errorFromResponse(response) ?? response;
+    } catch (error) {
+      if (error instanceof MailFetchConnectionError) return error;
+      throw error;
+    }
   }
 
   /** @internal Send with retries; resolves with a 2xx response. */
   async _call(request: ApiRequest, signal: AbortSignal): Promise<ApiResponse> {
     let mayBeDone = false; // an earlier attempt may have reached the server
     for (let attempt = 1; ; attempt++) {
-      let error: MailFetchError;
-      try {
-        const response = await send(this.#baseUrl, this.#apiKey, request, READ_TIMEOUT, signal);
-        const apiError = errorFromResponse(response);
-        if (!apiError) return response;
-        // A DELETE that was sent again and is now "not found" was done by an earlier attempt.
-        if (request.method === "DELETE" && mayBeDone && apiError instanceof NotFoundError) return response;
-        error = apiError;
-      } catch (caught) {
-        if (!(caught instanceof MailFetchConnectionError)) throw caught;
-        error = caught;
+      const result = await this.#attempt(request, READ_TIMEOUT, signal, attempt > 1);
+      if (!(result instanceof MailFetchError)) return result;
+      // A DELETE that was sent again and is now "not found" was done by an earlier attempt.
+      if (request.method === "DELETE" && mayBeDone && result instanceof NotFoundError) {
+        return { status: 204, headers: new Headers(), body: Buffer.alloc(0) };
       }
-      const delay = retryDelay(request, attempt, error);
-      if (delay === null) throw error;
-      if (!(error instanceof RateLimitError)) mayBeDone = true;
+      const delay = retryDelay(request, attempt, result);
+      if (delay === null) throw result;
+      if (!(result instanceof RateLimitError)) mayBeDone = true;
       await this._sleep(delay, signal);
     }
   }
+
+  /** @internal The items of all pages, at most `limit`. Builds the first request now, so that bad arguments throw. */
+  _paginate<T>(
+    request: (returned: number, cursor: string | null) => ApiRequest,
+    limit: number | null | undefined,
+    parsePage: (data: unknown) => Page<T>,
+  ): AsyncGenerator<T, void, undefined> {
+    this._checkOpen();
+    const pages = this.#pages(request(0, null), request, limit ?? Number.POSITIVE_INFINITY, parsePage);
+    const next = pages.next.bind(pages);
+    pages.next = () => this._operation(() => next()); // so that close() knows the promise the caller has
+    return pages;
+  }
+
+  async *#pages<T>(
+    first: ApiRequest,
+    request: (returned: number, cursor: string | null) => ApiRequest,
+    limit: number,
+    parsePage: (data: unknown) => Page<T>,
+  ): AsyncGenerator<T, void, undefined> {
+    let returned = 0;
+    let next: ApiRequest | null = first;
+    while (next) {
+      const current: ApiRequest = next;
+      const { items, cursor } = await this._operation(async (signal) =>
+        parseBody((await this._call(current, signal)).body, parsePage),
+      );
+      for (const item of items) {
+        yield item;
+        returned++;
+        if (returned >= limit) return;
+      }
+      next = cursor === null ? null : request(returned, cursor);
+    }
+  }
+}
+
+function checkSignal(signal: AbortSignal | null | undefined): void {
+  if (signal !== undefined && signal !== null && typeof signal.throwIfAborted !== "function") {
+    throw new TypeError("signal must be an AbortSignal");
+  }
+}
+
+/**
+ * For a promise that we end on request. Maybe nobody awaits it any more, because the test failed before that: an
+ * unhandled rejection would hide the real error. Whoever does await it still gets the rejection.
+ */
+function ignoreUnhandled(promise: Promise<unknown>): void {
+  promise.catch(() => {});
 }

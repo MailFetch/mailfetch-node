@@ -19,7 +19,7 @@ import { meJson, TEST_KEY } from "./helpers.ts";
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 function respond(status: number, body: string, headers: Record<string, string> = {}) {
-  return errorFromResponse({ status, headers: new Headers(headers), body: bytes(body) });
+  return errorFromResponse({ status, headers: new Headers(headers), body: Buffer.from(body) });
 }
 
 function apiError(status: number, retryable = false, retryAfter: number | null = null): sdk.APIError {
@@ -109,7 +109,7 @@ test("error classes by status", () => {
     assert.equal(error.name, ErrorClass.name);
     assert.ok(error instanceof sdk.MailFetchError);
     assert.equal(error.message, `${status} some_code: m (request_id req_1)`);
-    assert.deepEqual([error.apiMessage, error.requestId, error.retryAfter], ["m", "req_1", null]);
+    assert.deepEqual([error.apiMessage, error.requestId, error.retryAfterMs], ["m", "req_1", null]);
   }
   assert.equal(respond(204, ""), null);
 });
@@ -123,13 +123,14 @@ test("a 502 without our JSON is an APIError", () => {
   }
 });
 
-test("retry_after: null and empty are unknown, not 0", () => {
-  assert.equal(apiError(429, true, 2).retryAfter, 2);
-  assert.equal(apiError(429, true, 0).retryAfter, 0);
-  assert.equal(apiError(429, true, null).retryAfter, null);
-  assert.equal(respond(429, "", { "Retry-After": "7" })?.retryAfter, 7);
-  assert.equal(respond(429, "", { "Retry-After": "" })?.retryAfter, null);
-  assert.equal(respond(429, "", { "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT" })?.retryAfter, null);
+test("retry_after becomes milliseconds; null and empty are unknown, not 0", () => {
+  assert.equal(apiError(429, true, 2).retryAfterMs, 2000);
+  assert.equal(apiError(429, true, 0.1).retryAfterMs, 100);
+  assert.equal(apiError(429, true, 0).retryAfterMs, 0);
+  assert.equal(apiError(429, true, null).retryAfterMs, null);
+  assert.equal(respond(429, "", { "Retry-After": "7" })?.retryAfterMs, 7000);
+  assert.equal(respond(429, "", { "Retry-After": "" })?.retryAfterMs, null);
+  assert.equal(respond(429, "", { "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT" })?.retryAfterMs, null);
 });
 
 test("the retry decision", () => {

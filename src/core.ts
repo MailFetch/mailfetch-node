@@ -1,5 +1,6 @@
 /** What the SDK knows about the API, without any I/O: requests, validation, errors and the retry decision. */
 import { randomInt } from "node:crypto";
+import { types } from "node:util";
 import {
   APIError,
   AuthenticationError,
@@ -11,8 +12,9 @@ import {
   PermissionDeniedError,
   RateLimitError,
   ValidationError,
+  WaitTimeoutError,
 } from "./errors.ts";
-import type { Me } from "./models.ts";
+import type { Me, Message } from "./models.ts";
 import { VERSION } from "./version.ts";
 
 export const DEFAULT_BASE_URL = "https://api.mailfetch.dev";
@@ -21,8 +23,13 @@ export const READ_TIMEOUT = 30_000; // ms without a byte, every request except w
 
 const MAX_ATTEMPTS = 3;
 const BACKOFF = [500, 1000]; // ms before attempt 2 and 3 after a cut connection or a 5xx
-const DEFAULT_RETRY_AFTER = 1; // s, for a 429 without retry_after
-const MAX_RETRY_AFTER = 60; // s; a 429 that asks for more is thrown to the caller
+const DEFAULT_RETRY_AFTER = 1000; // ms, for a 429 without retry_after
+const MAX_RETRY_AFTER = 60_000; // ms; a 429 that asks for more is thrown to the caller
+
+export const WAIT_READ_MARGIN = 15_000; // ms; the read timeout of a wait request is the asked wait plus this
+const MAX_WAIT_PER_REQUEST = 60; // s, the limit of the API
+const WAIT_RETRY_DELAY = 1000; // ms after a cut connection or a 5xx during wait
+const MAX_PAGE_SIZE = 100;
 
 const TAG_PATTERN = /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/;
 const TAG_MAX_LENGTH = 40;
@@ -75,7 +82,7 @@ export interface ApiRequest {
 export interface ApiResponse {
   readonly status: number;
   readonly headers: Headers;
-  readonly body: Uint8Array;
+  readonly body: Buffer;
 }
 
 export function buildUrl(baseUrl: string, request: ApiRequest): string {
@@ -117,6 +124,146 @@ export function checkBaseUrl(baseUrl: string): string {
 
 export const meRequest: ApiRequest = { method: "GET", path: "/v1/me" };
 export const domainsRequest: ApiRequest = { method: "GET", path: "/v1/domains" };
+
+/** The parameters that are given. Only strings: a forgotten await would search for "[object Promise]". */
+function query(params: Record<string, string | null | undefined>): Record<string, string> {
+  const given: Record<string, string> = {};
+  for (const [name, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string") throw new TypeError(`${name} must be a string, not ${typeof value}`);
+    given[name] = value;
+  }
+  return given;
+}
+
+function required(value: string, name: string): string {
+  if (typeof value !== "string" || !value) throw new TypeError(`${name} must be a non-empty string`);
+  return value;
+}
+
+/** An id in a path. "." and ".." would be dropped from the URL, and the request would mean something else. */
+function segment(value: string, name: string): string {
+  if (/^\.\.?$/.test(required(value, name))) throw new TypeError(`${name} is not valid`);
+  return encodeURIComponent(value);
+}
+
+export interface MessageFilter {
+  /** Only messages sent to this exact address. */
+  to?: string | undefined;
+  /** Only messages with this exact tag. */
+  tag?: string | undefined;
+  domain?: string | undefined;
+  from?: string | undefined;
+  subject?: string | undefined;
+  /** Only messages received at this time or later. */
+  since?: Date | undefined;
+}
+
+/** `since` comes from formatSince(). */
+export function listMessagesRequest(
+  filter: MessageFilter,
+  since: string | undefined,
+  size: number,
+  cursor: string | null,
+): ApiRequest {
+  const { to, tag, domain, from, subject } = filter;
+  const params = query({ to, tag, domain, from, subject, since, limit: String(size), cursor });
+  return { method: "GET", path: "/v1/messages", params };
+}
+
+export function getMessageRequest(id: string, headers: boolean): ApiRequest {
+  const params: Record<string, string> = headers ? { include: "headers" } : {};
+  return { method: "GET", path: `/v1/messages/${segment(id, "messageId")}`, params };
+}
+
+export function rawRequest(id: string): ApiRequest {
+  return { method: "GET", path: `/v1/messages/${segment(id, "messageId")}/raw` };
+}
+
+export function attachmentRequest(id: string, attachmentId: string): ApiRequest {
+  const path = `/v1/messages/${segment(id, "messageId")}/attachments/${segment(attachmentId, "attachmentId")}`;
+  return { method: "GET", path };
+}
+
+export function deleteMessageRequest(id: string): ApiRequest {
+  return { method: "DELETE", path: `/v1/messages/${segment(id, "messageId")}` };
+}
+
+export function deleteAllRequest(to: string): ApiRequest {
+  return { method: "DELETE", path: "/v1/messages", params: { to: required(to, "to") } };
+}
+
+/** UTC with milliseconds, as the API compares it. */
+export function formatSince(since: Date | null | undefined): string | undefined {
+  if (since === undefined || since === null) return undefined;
+  if (!types.isDate(since) || Number.isNaN(since.getTime()))
+    throw new TypeError("since must be a valid Date");
+  return since.toISOString();
+}
+
+export function checkLimit(limit: number | null | undefined): void {
+  if (limit !== undefined && limit !== null && !(Number.isInteger(limit) && limit >= 1)) {
+    throw new TypeError("limit must be a whole number of at least 1");
+  }
+}
+
+export function pageSize(limit: number | null | undefined, returned: number): number {
+  return Math.min(MAX_PAGE_SIZE, (limit ?? Number.POSITIVE_INFINITY) - returned);
+}
+
+// ---------------------------------------------------------------- wait
+
+/** The since value of a wait: from `since`, or 1 ms after the message `after`, or undefined. */
+export function waitSince(
+  after: Message | null | undefined,
+  since: Date | null | undefined,
+): string | undefined {
+  if (after === undefined || after === null) return formatSince(since);
+  if (since !== undefined && since !== null) throw new TypeError("pass after or since, not both");
+  const received = after.receivedAt;
+  if (!types.isDate(received) || Number.isNaN(received.getTime())) {
+    throw new TypeError("after must be a Message, with a Date in receivedAt");
+  }
+  return formatSince(new Date(received.getTime() + 1));
+}
+
+export function checkTimeout(timeout: number): void {
+  if (typeof timeout !== "number" || !(timeout > 0) || timeout === Number.POSITIVE_INFINITY) {
+    throw new TypeError("timeout must be a positive number of milliseconds");
+  }
+}
+
+export function waitRequest(
+  to: string,
+  since: string | undefined,
+  seconds: number,
+  from: string | null | undefined,
+  subject: string | null | undefined,
+): ApiRequest {
+  const params = query({ to: required(to, "to"), since, timeout: String(seconds), from, subject });
+  return { method: "GET", path: "/v1/wait", params };
+}
+
+/** Seconds to ask for in the next wait request (whole, rounded up, at most 60); 0 when less than 1 ms is left. */
+export function waitSeconds(left: number): number {
+  return left < 1 ? 0 : Math.min(MAX_WAIT_PER_REQUEST, Math.ceil(left / 1000));
+}
+
+/** Milliseconds before the next wait request after `error`, never more than `left`; null: throw `error`. */
+export function waitRetryDelay(error: MailFetchError, left: number): number | null {
+  let delay = WAIT_RETRY_DELAY;
+  if (error instanceof APIError) {
+    if (!(error instanceof RateLimitError || (error.status >= 500 && error.retryable))) return null;
+    delay = error.retryAfterMs ?? WAIT_RETRY_DELAY;
+  }
+  return Math.max(0, Math.min(delay, left));
+}
+
+export function waitTimeoutError(to: string, timeout: number, last: MailFetchError | null): WaitTimeoutError {
+  const text = `No email to ${to} within ${timeout / 1000} seconds`;
+  if (!last) return new WaitTimeoutError(text, to, timeout);
+  return new WaitTimeoutError(`${text}; last error: ${last.message}`, to, timeout, { cause: last });
+}
 
 // ---------------------------------------------------------------- addresses
 
@@ -161,28 +308,28 @@ export function errorFromResponse(response: ApiResponse): APIError | null {
   const ErrorClass = ERROR_CLASSES[status] ?? APIError;
   if (typeof detail?.code === "string") {
     const message = String(detail.message ?? "");
-    const retryAfter = secondsOrNull(detail.retry_after);
-    return new ErrorClass(status, detail.code, message, Boolean(detail.retryable), requestId, retryAfter);
+    const retryAfterMs = secondsToMs(detail.retry_after);
+    return new ErrorClass(status, detail.code, message, Boolean(detail.retryable), requestId, retryAfterMs);
   }
   const message = `HTTP ${status} without a MailFetch error body`;
   const retryable = status === 429 || status >= 500;
-  const retryAfter = secondsOrNull(headers.get("retry-after"));
-  return new ErrorClass(status, `http_${status}`, message, retryable, requestId, retryAfter);
+  const retryAfterMs = secondsToMs(headers.get("retry-after"));
+  return new ErrorClass(status, `http_${status}`, message, retryable, requestId, retryAfterMs);
 }
 
-/** null and "" are unknown, not 0. */
-function secondsOrNull(value: unknown): number | null {
+/** The API says seconds. null and "" are unknown, not 0. */
+function secondsToMs(value: unknown): number | null {
   if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
   const seconds = Number(value);
-  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+  return Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : null;
 }
 
 /** Milliseconds to sleep before sending `request` again after `attempt` failed with `error`, or null. */
 export function retryDelay(request: ApiRequest, attempt: number, error: MailFetchError): number | null {
   if (attempt >= MAX_ATTEMPTS) return null;
   if (error instanceof RateLimitError) {
-    const seconds = error.retryAfter ?? DEFAULT_RETRY_AFTER;
-    return seconds <= MAX_RETRY_AFTER ? seconds * 1000 : null;
+    const delay = error.retryAfterMs ?? DEFAULT_RETRY_AFTER;
+    return delay <= MAX_RETRY_AFTER ? delay : null;
   }
   if (request.resend === false) return null;
   const cut = error instanceof MailFetchConnectionError;

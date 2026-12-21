@@ -15,8 +15,8 @@ export class APIError extends MailFetchError {
   readonly apiMessage: string;
   readonly retryable: boolean;
   readonly requestId: string | null;
-  /** Seconds, as the API sends it; null when unknown. */
-  readonly retryAfter: number | null;
+  /** Milliseconds to wait before sending the request again; null when unknown. */
+  readonly retryAfterMs: number | null;
 
   constructor(
     status: number,
@@ -24,7 +24,7 @@ export class APIError extends MailFetchError {
     apiMessage: string,
     retryable: boolean,
     requestId: string | null,
-    retryAfter: number | null = null,
+    retryAfterMs: number | null = null,
   ) {
     super(`${status} ${code}: ${apiMessage}${requestId ? ` (request_id ${requestId})` : ""}`);
     this.status = status;
@@ -32,7 +32,7 @@ export class APIError extends MailFetchError {
     this.apiMessage = apiMessage;
     this.retryable = retryable;
     this.requestId = requestId;
-    this.retryAfter = retryAfter;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -54,8 +54,22 @@ export class ConflictError extends APIError {}
 /** 422: a parameter or field is not valid; the message names it. */
 export class ValidationError extends APIError {}
 
-/** 429: too many requests in this second. `retryAfter` is in seconds, when known. */
+/** 429: too many requests in this second. `retryAfterMs` says how long to wait, when known. */
 export class RateLimitError extends APIError {}
+
+/** No matching email arrived before the deadline. */
+export class WaitTimeoutError extends MailFetchError {
+  /** The address (or the tag of a stream) that was waited for. */
+  readonly to: string;
+  /** Milliseconds, as passed. */
+  readonly timeout: number;
+
+  constructor(message: string, to: string, timeout: number, options?: ErrorOptions) {
+    super(message, options);
+    this.to = to;
+    this.timeout = timeout;
+  }
+}
 
 /** The API could not be reached, the connection was cut, or the HTTP request timed out. */
 export class MailFetchConnectionError extends MailFetchError {}

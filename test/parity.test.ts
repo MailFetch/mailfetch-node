@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as sdk from "../src/index.ts";
-import { meFromJson } from "../src/models.ts";
-import { meJson, TEST_KEY } from "./helpers.ts";
+import { meFromJson, messageFromJson } from "../src/models.ts";
+import { meJson, messageJson, TEST_KEY } from "./helpers.ts";
 
 const read = (name: string) => JSON.parse(readFileSync(name, "utf8"));
 const python = read("test/fixtures/python-api.json");
@@ -16,11 +16,15 @@ const keys = (value: object) => Object.keys(value).map(snake).sort();
 
 /** In Python and not here yet. Empty before the first release. */
 const MISSING = {
-  exports: ["WaitTimeout", "WebhookSignatureError", "parseWebhook", "verifyWebhook"],
-  client: ["stream", "wait"],
+  exports: ["WebhookSignatureError", "parseWebhook", "verifyWebhook"],
+  client: ["stream"],
 };
-/** One client class here, and a constant in the style of Node. */
-const RENAMED: Record<string, string | null> = { AsyncMailFetch: null, __version__: "VERSION" };
+/** Intended differences: one client class, a constant in the style of Node, and an error that ends with Error. */
+const RENAMED: Record<string, string | null> = {
+  AsyncMailFetch: null,
+  __version__: "VERSION",
+  WaitTimeout: "WaitTimeoutError",
+};
 /** Dataclasses are TypeScript interfaces here: nothing to see at run time. */
 const TYPES = [
   "Address",
@@ -45,12 +49,54 @@ test("the same exports", () => {
   assert.deepEqual(Object.keys(sdk).sort(), expected.sort());
 });
 
-test("the same methods of the client", () => {
-  const ours = Object.getOwnPropertyNames(sdk.MailFetch.prototype).filter(
-    (name) => !/^(_|constructor$)/.test(name),
-  );
-  const theirs = Object.keys(python.methods.client).map(camel);
-  assert.deepEqual([...ours, ...MISSING.client].sort(), theirs.sort());
+const mf = new sdk.MailFetch({ apiKey: TEST_KEY });
+const publicMethods = (target: object) =>
+  Object.getOwnPropertyNames(Object.getPrototypeOf(target)).filter((name) => !/^(_|constructor$)/.test(name));
+
+test("the same methods", () => {
+  const theirs = (group: string) => Object.keys(python.methods[group]).map(camel).sort();
+  assert.deepEqual([...publicMethods(mf), ...MISSING.client].sort(), theirs("client"));
+  assert.deepEqual(publicMethods(mf.messages).sort(), theirs("messages"));
+});
+
+/** The options a method knows, from the error for an unknown one. */
+async function optionsOf(call: (options: object) => unknown): Promise<string[]> {
+  try {
+    await call({ "?": 1 });
+  } catch (error) {
+    return (error as Error).message.split("known: ")[1]?.split(", ") ?? [];
+  }
+  throw new Error("an unknown option was accepted");
+}
+
+test("the same options; signal is ours", async () => {
+  const theirs = (group: string, method: string, ...more: string[]) =>
+    [
+      ...python.methods[group][method].keyword.map((name: string) => name.replace(/_$/, "")).map(camel),
+      ...more,
+    ].sort();
+  const calls: [string, string, (options: object) => unknown, ...string[]][] = [
+    ["client", "new_address", (options) => mf.newAddress("a", options)],
+    ["client", "wait", (options) => mf.wait("a", options), "signal"],
+    ["messages", "list", (options) => mf.messages.list(options)],
+    ["messages", "get", (options) => mf.messages.get("a", options)],
+  ];
+  for (const [group, method, call, ...more] of calls) {
+    assert.deepEqual((await optionsOf(call)).sort(), theirs(group, method, ...more), method);
+  }
+});
+
+test("Message has the fields of the schemas, and code and link", () => {
+  const message = messageFromJson(messageJson());
+  const { code: _code, link: _link, ...fields } = message;
+  const properties = schemas.MessageFull.properties;
+  assert.deepEqual(keys(fields), Object.keys(properties).sort());
+  assert.deepEqual(keys(message.from), Object.keys(schemas.Sender.properties).sort());
+  assert.deepEqual(keys(message.attachments[0] ?? {}), Object.keys(schemas.AttachmentOut.properties).sort());
+  assert.deepEqual(keys(message.codes[0] ?? {}), Object.keys(properties.codes.items.properties).sort());
+  assert.deepEqual(keys(message.links[0] ?? {}), Object.keys(properties.links.items.properties).sort());
+  const listed = ["text", "html", "headers", ...Object.keys(schemas.MessageItem.properties)];
+  assert.deepEqual(keys(fields), listed.sort());
 });
 
 test("Me and Usage have the fields of the schema", () => {
@@ -61,5 +107,4 @@ test("Me and Usage have the fields of the schema", () => {
 
 test("VERSION is the version of the package", () => {
   assert.equal(sdk.VERSION, read("package.json").version);
-  assert.ok(new sdk.MailFetch({ apiKey: TEST_KEY }));
 });

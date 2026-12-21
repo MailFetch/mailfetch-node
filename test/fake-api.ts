@@ -1,6 +1,7 @@
 /** A small local HTTP server with scripted answers. */
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
 
 export interface Recorded {
   method: string;
@@ -20,18 +21,41 @@ export interface Answer {
   cut?: boolean; // close the connection without any answer
   raw?: string; // written as is instead of an HTTP response
   slow?: string[]; // body chunks, 60 ms apart
+  before?: (request: Recorded) => void; // runs when the request arrives
   stall?: number; // ms between the headers and the body
 }
 
 export class FakeApi {
   readonly requests: Recorded[] = [];
-  readonly #answers: Answer[] = [];
+  readonly #answers: (Answer | ((request: Recorded) => Answer))[] = [];
   #disconnects = 0;
   readonly #server = http.createServer((request, response) => {
     this.#handle(request, response).catch(() => request.socket.destroy());
   });
 
+  /** Set it to accept CONNECT: it gets the socket of the tunnel. Otherwise the next answer's status refuses it. */
+  onTunnel: ((socket: Duplex) => void) | null = null;
+
   async start(): Promise<this> {
+    this.#server.on("connect", (request, socket) => {
+      socket.on("error", () => {});
+      this.requests.push({
+        method: "CONNECT",
+        target: request.url ?? "",
+        path: "",
+        params: {},
+        headers: request.headers,
+        body: "",
+      });
+      if (!this.onTunnel) {
+        const next = this.#answers.shift();
+        const status = typeof next === "object" ? next.status : 599;
+        socket.end(`HTTP/1.1 ${status} Refused\r\n\r\n`);
+        return;
+      }
+      socket.write("HTTP/1.1 200 Connection established\r\n\r\n");
+      this.onTunnel(socket);
+    });
     await new Promise<void>((resolve) => this.#server.listen(0, "127.0.0.1", resolve));
     return this;
   }
@@ -46,7 +70,7 @@ export class FakeApi {
   }
 
   /** Queue answers; they are used in order. */
-  answer(...answers: Answer[]): void {
+  answer(...answers: (Answer | ((request: Recorded) => Answer))[]): void {
     this.#answers.push(...answers);
   }
 
@@ -60,18 +84,21 @@ export class FakeApi {
     let body = "";
     for await (const chunk of request) body += chunk;
     const url = new URL(request.url ?? "/", "http://localhost");
-    this.requests.push({
+    const recorded: Recorded = {
       method: request.method ?? "",
       target: request.url ?? "",
       path: url.pathname,
       params: Object.fromEntries(url.searchParams),
       headers: request.headers,
       body,
-    });
+    };
+    this.requests.push(recorded);
     response.on("close", () => {
       if (!response.writableFinished) this.#disconnects++;
     });
-    const answer = this.#answers.shift() ?? { status: 599, body: "no scripted answer" };
+    const next = this.#answers.shift() ?? { status: 599, body: "no scripted answer" };
+    const answer = typeof next === "function" ? next(recorded) : next;
+    answer.before?.(recorded);
     if (answer.delay) await pause(answer.delay);
     if (answer.cut) {
       request.socket.destroy();
